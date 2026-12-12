@@ -1,0 +1,18 @@
+# Local Codex starter pack
+/AGENTS.md
+/docs/project/DESIGN.md
+/docs/project/WORKFLOW.md
+/docs/project/PROJECT_BRIEF.md
+/docs/project/STATUS.md
+
+# Local development and generated files
+.DS_Store
+node_modules/
+.eve/
+.output/
+.env
+.env.*
+!.env.example
+/data/*.sqlite*
+IMPLEMENTATION.md
+/Zaika-Corner.zip

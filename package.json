@@ -1,0 +1,31 @@
+{
+  "name": "zaika-order-desk",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "dev": "eve dev",
+    "demo:reset": "node scripts/desk.ts reset",
+    "tickets": "node scripts/desk.ts tickets",
+    "desk": "node scripts/desk.ts",
+    "replay": "node scripts/replay.ts",
+    "test": "node --test test/*.test.ts",
+    "check": "tsc --noEmit",
+    "eval": "ZAIKA_OFFLINE=1 ZAIKA_EVAL=1 eve eval",
+    "offline": "ZAIKA_OFFLINE=1 eve dev"
+  },
+  "dependencies": {
+    "ai": "^7.0.172",
+    "eve": "1.11.0",
+    "zod": "^4.0.0"
+  },
+  "devDependencies": {
+    "@types/node": "^24",
+    "just-bash": "^3.6.4",
+    "prettier": "^3.6.0",
+    "typescript": "^5.9.3"
+  }
+}
