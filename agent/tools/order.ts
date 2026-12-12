@@ -1,11 +1,11 @@
 import { defineTool } from "eve/tools";
-import { details } from "../lib/menu.ts";
+import { message as orderMessage } from "../lib/menu.ts";
 import { customer } from "../lib/orders.ts";
 import { openDemo } from "../lib/store.ts";
 export default defineTool({
   description:
     "Handle the current customer's message. Only pass explicit order details. Use {} for status, menu and confirmation.",
-  inputSchema: details,
+  inputSchema: orderMessage,
   async execute(fields, ctx) {
     const message = ctx.messages.findLast((m) => m.role === "user");
     const text =

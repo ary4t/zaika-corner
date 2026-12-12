@@ -24,10 +24,11 @@ export type Order = Details & {
   change?: { target: string; base: number; cancel: boolean; approved: boolean };
 };
 export type Stock = Record<string, { available: number; price: number }>;
-export function openDemo() {
-  mkdirSync(resolve("data"), { recursive: true });
+export function openDemo(root = process.cwd()) {
+  mkdirSync(resolve(root, "data"), { recursive: true });
   return new Store(
     resolve(
+      root,
       process.env.ZAIKA_EVAL === "1" ? "data/eval.sqlite" : "data/demo.sqlite",
     ),
   );

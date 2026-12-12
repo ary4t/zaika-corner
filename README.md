@@ -4,6 +4,14 @@ A local [eve](https://github.com/vercel/eve) agent for a takeaway counter in Luc
 
 The demo uses fictional contacts, prices, messages and a supplied voice-note transcript. It runs on one machine. WhatsApp delivery, telephony, audio transcription and payment-provider verification are outside this build.
 
+## Open the cashier dashboard
+
+Use Node.js 24.12.0 and npm from the project root. Run `npm ci` to install the locked dependencies. On a fresh project, run `npm run demo:reset` once to seed the disposable sample database. Running reset again clears the saved demo orders.
+
+Run `npm run web` and open [Zaika Corner](http://127.0.0.1:3000). Choose **Try this order**, review the sample message, press **Send** and confirm the quote. Open **Kitchen** to start cooking. **Order desk** shows drafts and accepted tickets. **Stock** changes the available portions used by the next order check.
+
+The dashboard is a local staff console built with Next.js, React and Tailwind. Anyone with access to it can perform cashier actions. It shares the CLI database, uses the offline order parser and refreshes every four seconds. For a production-mode local preview, run `npm run web:build` followed by `npm run web:start` with the development server stopped.
+
 ## Run the Friday rush
 
 Use Node.js 24.12.0 and npm on macOS or Linux. From the extracted project directory, install the locked dependencies and replay all eight events. The replay runs in memory and needs no model credentials.
@@ -63,7 +71,7 @@ The CLI accepts `chat` or `phone`, a fictional contact ID and one message. Use t
 
 ## Cashier workflow
 
-Use `npm run desk --` followed by the arguments below. Replace ID and version placeholders with the latest values from `npm run tickets`. Local terminal access is trusted. Anyone with shell access can act as cashier. The customer-facing eve tool has no staff commands.
+Use `npm run desk --` followed by the arguments below. Replace ID and version placeholders with the latest values from `npm run tickets`. Local terminal and dashboard access are trusted. The customer-facing eve tool has no staff commands.
 
 | Arguments | Effect |
 | --- | --- |
@@ -76,7 +84,23 @@ Use `npm run desk --` followed by the arguments below. Replace ID and version pl
 | `staff approve CHANGE_ID v1` or `staff reject CHANGE_ID v1` | Decide on the **Review** row. The original ticket remains active until the customer confirms an approved change. |
 | `chat C01 status` then `chat C01 haan` | Read and accept the revised quote. A changed original requires a new request. Use `discard` to clear a draft. |
 
-In offline mode use explicit quantities, menu names, `pickup` or `delivery`, and an `Address:` prefix. When revising draft items, send the entire revised list. Review the summary for missing items or modifiers before confirming. Address checks catch incomplete examples but cannot verify delivery coverage.
+In offline mode use explicit quantities, menu names, `pickup` or `delivery`, and an `Address:` prefix. Review the summary for missing items or modifiers before confirming. Address checks catch incomplete examples but cannot verify delivery coverage.
+
+## Edit an open draft
+
+Try these messages in order in a fresh session. The same draft ID follows the conversation. Each successful edit advances the version and recalculates the bill. Stock moves only after confirmation.
+
+| Message | Expected result |
+| --- | --- |
+| `2 chicken biryani pickup 8:45 pm` | ₹440 for two biryanis |
+| `add 4 roti` | Both dishes on the draft, ₹500 |
+| `make it 3` | Ask which dish to change. The bill stays ₹500. |
+| `roti teen kar do` | Set the roti count to three, ₹485 |
+| `chicken biryani spicy nahi` | Add a no-spice note to the biryani |
+| `ek roti hata do` | Two rotis remain, ₹470 |
+| `haan` | One confirmed ticket with the original pickup time and spice instruction |
+
+Use `remove roti` to remove the entire line or `replace all 1 veg biryani 2 roti` to rewrite the item list. Use `discard` to clear the last item. For an ambiguous change, repeat the action with a specific dish. For two portions with different notes, send the full corrected list using `replace all`. The [draft editor](agent/lib/edits.ts) applies changes to the saved draft. A repeat order starts a separate draft, leaving the old ticket intact.
 
 ## Design and verification
 
@@ -89,7 +113,7 @@ In offline mode use explicit quantities, menu names, `pickup` or `delivery`, and
 | --- | --- |
 | `npm run check` | TypeScript contracts across the agent, scripts, tests and evals. |
 | `npm test` | Ownership, retries, last-plate race, rollback, stock changes, quantities and staff decisions. |
-| `npm run eval` | Start a temporary local eve server and test pickup, status and sell-out with the scripted model in a separate disposable database. |
+| `npm run eval` | Start a temporary local eve server and test draft edits, pickup, status and sell-out with the scripted model in a separate disposable database. |
 | `npx eve build` | Compile the agent into local build output. |
 
 Node 24.12 may print an experimental SQLite warning. The agent supplies a context window so offline builds can proceed when eve cannot fetch the Gateway catalog.

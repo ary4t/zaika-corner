@@ -10,8 +10,9 @@ export const prices = {
   roti: 1500,
 };
 export const names = Object.keys(prices) as (keyof typeof prices)[];
+export const dish = z.enum(["seekh", ...names] as const);
 export const item = z.object({
-  dish: z.enum(["seekh", ...names] as const),
+  dish,
   qty: z.int().positive(),
   note: z.string().optional(),
 });
@@ -24,6 +25,17 @@ export const details = z.object({
   payment: z.enum(["GPay", "cash"]).optional(),
 });
 export type Details = z.infer<typeof details>;
+export const message = details.extend({
+  edit: z
+    .object({
+      action: z.enum(["add", "remove", "set", "note", "replace", "clarify"]),
+      target: z.enum([...dish.options, "biryani"] as const).optional(),
+      quantity: item.shape.qty.optional(),
+      note: z.string().trim().min(1).optional(),
+    })
+    .optional(),
+});
+export type Message = z.infer<typeof message>;
 export function describe(lines: Line[]) {
   return lines
     .map((l) => l.qty + " × " + l.dish + (l.note ? " (" + l.note + ")" : ""))
@@ -31,23 +43,41 @@ export function describe(lines: Line[]) {
 }
 
 // Small deterministic vocabulary for the offline replay and counter.
-export function parse(text: string): Details {
-  const value = text
+export function normalize(text: string) {
+  return text
     .toLowerCase()
-    .replace(/\bek\b/g, "1")
-    .replace(/\bdo (?=galouti|roti)/g, "2 ");
+    .replace(/\brotis\b/g, "roti")
+    .replace(
+      /\b(ek|teen|chaar|char|paanch)\b/g,
+      (word) =>
+        ({ ek: "1", teen: "3", chaar: "4", char: "4", paanch: "5" })[word]!,
+    )
+    .replace(
+      /\bdo (?=(?:aur )?(?:chicken|mutton|veg|galouti|roti|seekh|kar do)\b)/g,
+      "2 ",
+    );
+}
+export function parseNote(value: string) {
+  const explicit = value
+    .match(/\b(?:note|instruction)\s*:\s*(.+)/)?.[1]
+    ?.trim();
+  if (explicit) return explicit;
+  if (/spicy nahi|no spice|bilkul teekha nahi/.test(value)) return "no spice";
+  return value.match(
+    /\b(less spicy|kam mirch|extra spicy|normal|no onion|without onion)\b/,
+  )?.[0];
+}
+
+export function parse(text: string): Details {
+  const value = normalize(text);
   const matches = [
     ...value.matchAll(
-      /(-?\d+(?:\.\d+)?)\s*(?:plates?\s+)?((?:chicken|mutton|veg) biryani|(?:chicken |mutton )?seekh|galouti|roti)\b/g,
+      /(-?\d+(?:\.\d+)?)\s*(?:(?:aur|more|extra|plates?)\s+)?((?:chicken|mutton|veg) biryani|(?:chicken |mutton )?seekh|galouti|roti)\b/g,
     ),
   ];
   const lines = matches.map((m, i) => {
     const tail = value.slice(m.index! + m[0].length, matches[i + 1]?.index);
-    const note = /spicy nahi|no spice|bilkul teekha nahi/.test(tail)
-      ? "no spice"
-      : /normal/.test(tail)
-        ? "normal"
-        : undefined;
+    const note = parseNote(tail);
     return item.parse({ dish: m[2], qty: Number(m[1]), note });
   });
   const result: Details = {};

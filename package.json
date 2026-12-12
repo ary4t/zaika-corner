@@ -13,13 +13,26 @@
     "desk": "node scripts/desk.ts",
     "replay": "node scripts/replay.ts",
     "test": "node --test test/*.test.ts",
-    "check": "tsc --noEmit",
+    "check": "tsc --noEmit && tsc -p web --noEmit",
+    "web": "next dev web --webpack -H 127.0.0.1",
+    "web:build": "next build web --webpack",
+    "web:start": "next start web -H 127.0.0.1",
     "eval": "ZAIKA_OFFLINE=1 ZAIKA_EVAL=1 eve eval",
     "offline": "ZAIKA_OFFLINE=1 eve dev"
   },
   "dependencies": {
+    "@fontsource-variable/archivo": "^5.3.1",
+    "@fontsource/ibm-plex-mono": "^5.3.2",
+    "@tailwindcss/postcss": "^4.3.5",
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
     "ai": "^7.0.172",
     "eve": "1.11.0",
+    "lucide-react": "^1.91.0",
+    "next": "^16.5.1",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "tailwindcss": "^4.3.5",
     "zod": "^4.0.0"
   },
   "devDependencies": {

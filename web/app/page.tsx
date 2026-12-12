@@ -1,0 +1,638 @@
+"use client";
+import { useEffect, useRef, useState } from "react";
+import {
+  ChefHat,
+  Plus,
+  ArrowRight,
+  X,
+  Send,
+  RefreshCw,
+  Check,
+  Clock3,
+  Search,
+} from "lucide-react";
+import Home from "../components/Home";
+import type { Order, Stock } from "../../agent/lib/store.ts";
+
+const sections = {
+  home: "Overview",
+  desk: "Order desk",
+  kitchen: "Kitchen",
+  stock: "Stock",
+};
+type Section = keyof typeof sections;
+type Snapshot = { orders: Order[]; stock: Stock; reply: string };
+type Input = { contact: string; channel: string; text: string };
+const initial = { contact: "", channel: "WhatsApp", text: "" };
+function amount(paise: number) {
+  return "₹" + (paise / 100).toLocaleString("en-IN");
+}
+function name(o: Order) {
+  return o.owner.replace(/^demo:/, "");
+}
+function timestamp(iso: string) {
+  return new Date(iso).toLocaleTimeString("en-IN", {
+    timeZone: "Asia/Kolkata",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+}
+const closed = ["dispatched", "collected", "cancelled"];
+function label(o: Order) {
+  return o.change
+    ? o.change.approved
+      ? "Awaiting customer"
+      : "Needs review"
+    : o.status;
+}
+function next(o: Order) {
+  if (o.status === "confirmed") return ["cooking", "Start cooking"];
+  if (o.status === "cooking") return ["ready", "Mark ready"];
+  if (o.status === "ready")
+    return o.mode === "delivery"
+      ? ["dispatched", "Dispatch"]
+      : ["collected", "Mark collected"];
+}
+export default function Page() {
+  const [section, setSection] = useState<Section>("home");
+  const [data, setData] = useState<Snapshot>();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+  const [filter, setFilter] = useState("Active");
+  const [search, setSearch] = useState("");
+  const [input, setInput] = useState(initial);
+  const [conversation, setConversation] = useState<string[]>([]);
+  const dialog = useRef<HTMLDialogElement>(null);
+  const sequence = useRef(0);
+  const retry = useRef({ payload: "", event: "" });
+  async function refresh() {
+    const id = ++sequence.current;
+    try {
+      const response = await fetch("/api/desk", { cache: "no-store" });
+      const result = await response.json();
+      if (id !== sequence.current) return;
+      if (!response.ok) throw Error(result.error);
+      setData(result);
+      setError("");
+    } catch (e) {
+      if (id === sequence.current)
+        setError(e instanceof Error ? e.message : "Unable to load orders.");
+    }
+  }
+  useEffect(() => {
+    function navigate() {
+      const key = location.hash.slice(1);
+      setSection(Object.hasOwn(sections, key) ? (key as Section) : "home");
+      setFilter("Active");
+      setSearch("");
+      setNotice("");
+      window.scrollTo(0, 0);
+    }
+    navigate();
+    window.addEventListener("hashchange", navigate);
+    return () => window.removeEventListener("hashchange", navigate);
+  }, []);
+  useEffect(() => {
+    if (busy) return;
+    refresh();
+    const interval = setInterval(() => {
+      if (!document.hidden) refresh();
+    }, 4000);
+    return () => clearInterval(interval);
+  }, [busy]);
+  async function submit(payload: object) {
+    if (busy) return;
+    setBusy(true);
+    setNotice("");
+    sequence.current++;
+    const key = JSON.stringify(payload);
+    if (retry.current.payload !== key)
+      retry.current = { payload: key, event: crypto.randomUUID() };
+    try {
+      const res = await fetch("/api/desk", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ...payload, event: retry.current.event }),
+      });
+      const result = await res.json();
+      if (!res.ok) throw Error(result.error);
+      setData(result);
+      setError("");
+      retry.current = { payload: "", event: "" };
+      return result as Snapshot;
+    } catch (e) {
+      setNotice(
+        "Could not verify the update. Check the queue and retry. " +
+          (e instanceof Error ? e.message : ""),
+      );
+    } finally {
+      setBusy(false);
+    }
+  }
+  function open(values: Partial<Input> = {}) {
+    setInput({ ...initial, ...values });
+    setConversation([]);
+    setNotice("");
+    dialog.current?.showModal();
+  }
+  async function send(text: string) {
+    if (!input.contact.trim() || !text.trim()) return;
+    const result = await submit({ type: "message", ...input, text });
+    if (!result) return;
+    setConversation((prev) => [...prev, text, result.reply]);
+    setInput({ ...input, text: "" });
+  }
+  async function act(o: Order, command: string) {
+    const result = await submit({
+      type: "staff",
+      id: o.id,
+      revision: o.revision,
+      command,
+    });
+    if (result) setNotice(result.reply);
+  }
+  const orders = data?.orders ?? [];
+  const visible = orders.filter((o) => {
+    if (section === "kitchen" && o.status === "draft" && !o.change)
+      return false;
+    if (filter === "Active" && closed.includes(o.status)) return false;
+    if (filter === "Completed" && !closed.includes(o.status)) return false;
+    if (filter !== "Active" && filter !== "Completed" && label(o) !== filter)
+      return false;
+    return [name(o), o.id, o.address, ...(o.lines ?? []).map((l) => l.dish)]
+      .join(" ")
+      .toLowerCase()
+      .includes(search.trim().toLowerCase());
+  });
+  const review = orders.filter((o) => o.change && !o.change.approved).length;
+  const contact = input.contact.trim();
+  const pending = orders.find(
+    (o) => o.owner === "demo:" + contact && o.status === "draft",
+  );
+  const active = orders.find(
+    (o) =>
+      o.owner === "demo:" + contact &&
+      !closed.includes(o.status) &&
+      o.status !== "draft",
+  );
+  const current = pending ?? active;
+  return (
+    <>
+      <header>
+        <div className="wrap bar">
+          <a href="#home" className="brand">
+            <span>
+              <ChefHat size={26} />
+            </span>
+            Zaika Corner
+          </a>
+          <nav>
+            {(Object.keys(sections) as Section[]).map((id) => (
+              <a
+                key={id}
+                aria-current={section === id ? "page" : undefined}
+                href={"#" + id}
+              >
+                {sections[id]}
+                {id === "kitchen" && review > 0 ? " (" + review + ")" : ""}
+              </a>
+            ))}
+          </nav>
+          <button className="btn yellow" onClick={() => open()}>
+            <Plus size={18} />
+            New order
+          </button>
+        </div>
+      </header>
+      {error && (
+        <div className="alert" role="alert">
+          Data unavailable or stale. {error}{" "}
+          <button onClick={refresh}>Retry</button>
+        </div>
+      )}
+      {section === "home" ? (
+        <Home
+          start={(text, phone) =>
+            open({
+              text,
+              channel: phone ? "Phone" : "WhatsApp",
+              contact: "Sample-" + crypto.randomUUID().slice(0, 5),
+            })
+          }
+        />
+      ) : (
+        <main className="wrap board">
+          <div className="eyebrow flex items-center gap-2">
+            <span className="dot" />
+            Local sample data · Lucknow, IST
+            <button className="ml-auto" onClick={refresh} aria-label="Refresh">
+              <RefreshCw size={18} />
+            </button>
+          </div>
+          <h1>
+            {sections[section]}
+            <span>.</span>
+          </h1>
+          {notice && (
+            <div role="status" className="response">
+              {notice}
+              <button aria-label="Dismiss" onClick={() => setNotice("")}>
+                <X size={18} />
+              </button>
+            </div>
+          )}
+          {!data ? (
+            <p>{error ? "Check the local server." : "Loading…"}</p>
+          ) : section === "stock" ? (
+            <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-5">
+              {Object.entries(data.stock).map(([dish, item]) => (
+                <form
+                  className="card"
+                  key={dish + item.available}
+                  onSubmit={async (e) => {
+                    e.preventDefault();
+                    const available = Number(
+                      new FormData(e.currentTarget).get("count"),
+                    );
+                    const result = await submit({
+                      type: "stock",
+                      dish,
+                      available,
+                      expected: item.available,
+                    });
+                    if (result) setNotice(result.reply);
+                  }}
+                >
+                  <div className="flex justify-between">
+                    <span
+                      className={"tag " + (item.available ? "ready" : "review")}
+                    >
+                      {item.available ? item.available + " left" : "Sold out"}
+                    </span>
+                    {amount(item.price)}
+                  </div>
+                  <h3 className="capitalize">{dish}</h3>
+                  <label>
+                    Available portions
+                    <input
+                      type="number"
+                      min="0"
+                      step="1"
+                      name="count"
+                      required
+                      defaultValue={item.available}
+                    />
+                  </label>
+                  <button disabled={busy || !!error} className="btn">
+                    <Check size={16} />
+                    Save stock
+                  </button>
+                </form>
+              ))}
+            </div>
+          ) : (
+            <>
+              <div className="filters">
+                <div className="flex flex-wrap gap-2">
+                  {[
+                    "Active",
+                    ...(section === "desk" ? ["draft"] : []),
+                    "Needs review",
+                    "confirmed",
+                    "cooking",
+                    "ready",
+                    "Completed",
+                  ].map((key) => (
+                    <button
+                      key={key}
+                      aria-pressed={key === filter}
+                      onClick={() => setFilter(key)}
+                    >
+                      {key}
+                    </button>
+                  ))}
+                </div>
+                <label className="search">
+                  <Search size={18} />
+                  <input
+                    type="search"
+                    placeholder="Search tickets"
+                    aria-label="Search tickets"
+                    value={search}
+                    onChange={(e) => setSearch(e.target.value)}
+                  />
+                </label>
+              </div>
+              {!visible.length ? (
+                <div className="empty">
+                  <ChefHat size={46} />
+                  <h3>
+                    {filter === "Active" && !search
+                      ? "No open tickets"
+                      : "No matching tickets"}
+                  </h3>
+                  {filter === "Active" && !search ? (
+                    <button className="btn blue" onClick={() => open()}>
+                      <Plus size={17} />
+                      New order
+                    </button>
+                  ) : (
+                    <button
+                      className="btn"
+                      onClick={() => {
+                        setSearch("");
+                        setFilter("Active");
+                      }}
+                    >
+                      Show active orders
+                    </button>
+                  )}
+                </div>
+              ) : (
+                <div className="grid md:grid-cols-2 xl:grid-cols-3 gap-5">
+                  {visible.map((o) => {
+                    const move = next(o);
+                    const base = orders.find(
+                      (item) => item.id === o.change?.target,
+                    );
+                    const locked = orders.some(
+                      (p) => p.change?.target === o.id,
+                    );
+                    return (
+                      <article className="card" key={o.id}>
+                        <div className="flex justify-between gap-2 items-center">
+                          <span
+                            className={
+                              "tag " + (o.change ? "review" : o.status)
+                            }
+                          >
+                            {label(o)}
+                          </span>
+                          <small>
+                            {o.id} · v{o.revision}
+                          </small>
+                        </div>
+                        <h3>{name(o)}</h3>
+                        <small>
+                          {o.channel} · {o.mode ?? "Details pending"} {o.time} ·
+                          Updated {timestamp(o.updated)}
+                        </small>
+                        {o.address && <p>{o.address}</p>}
+                        {o.change && base?.revision !== o.change.base && (
+                          <strong>
+                            The original ticket changed. Discard this request
+                            and ask again.
+                          </strong>
+                        )}
+                        {o.change && (
+                          <p>
+                            {o.change.cancel ? "Cancel" : "Revise"}{" "}
+                            {o.change.target} · Original{" "}
+                            {base?.lines
+                              ?.map((l) => l.qty + " × " + l.dish)
+                              .join(", ")}
+                          </p>
+                        )}
+                        <div className="items">
+                          {o.lines?.map((l, i) => (
+                            <div key={i}>
+                              <b>{l.qty}×</b> {l.dish}{" "}
+                              {l.note && <strong>({l.note})</strong>}
+                            </div>
+                          ))}
+                        </div>
+                        <div className="flex items-center justify-between">
+                          <b>
+                            {o.total === undefined
+                              ? "Quote pending"
+                              : amount(o.total)}
+                          </b>
+                          <small>
+                            {o.payment}{" "}
+                            {o.paid
+                              ? "Paid"
+                              : o.status === "cancelled"
+                                ? "Check settlement"
+                                : "Payment pending"}
+                          </small>
+                        </div>
+                        {o.decision && <p>{o.decision}</p>}
+                        {locked && (
+                          <p>Change pending. Review before advancing.</p>
+                        )}
+                        <fieldset
+                          className="flex flex-wrap gap-2"
+                          disabled={busy || !!error}
+                        >
+                          {o.change && !o.change.approved && (
+                            <>
+                              <button
+                                className="btn blue"
+                                disabled={
+                                  base?.revision !== o.change.base ||
+                                  o.total === undefined
+                                }
+                                onClick={() => act(o, "approve")}
+                              >
+                                Approve
+                              </button>
+                              <button
+                                className="btn"
+                                onClick={() => act(o, "reject")}
+                              >
+                                Reject
+                              </button>
+                            </>
+                          )}
+                          {move && !locked && (
+                            <button
+                              className="btn blue"
+                              onClick={() => act(o, move[0])}
+                            >
+                              {move[1]}
+                              <ArrowRight size={16} />
+                            </button>
+                          )}
+                          {!locked &&
+                            o.status !== "draft" &&
+                            !o.paid &&
+                            o.status !== "cancelled" && (
+                              <button
+                                className="btn"
+                                onClick={() => act(o, "paid")}
+                              >
+                                Mark paid
+                              </button>
+                            )}
+                          {o.owner.startsWith("demo:") &&
+                            !closed.includes(o.status) && (
+                              <button
+                                className="link"
+                                onClick={() =>
+                                  open({
+                                    contact: name(o),
+                                    channel: o.channel,
+                                    text: o.change ? "status" : "",
+                                  })
+                                }
+                              >
+                                {o.status === "draft" ? "Continue" : "Message"}
+                              </button>
+                            )}
+                        </fieldset>
+                      </article>
+                    );
+                  })}
+                </div>
+              )}
+            </>
+          )}
+        </main>
+      )}
+      <dialog
+        ref={dialog}
+        onCancel={(e) => {
+          if (busy) e.preventDefault();
+        }}
+      >
+        <div className="flex justify-between items-center">
+          <h2>Order desk</h2>
+          <button
+            aria-label="Close"
+            disabled={busy}
+            onClick={() => dialog.current?.close()}
+          >
+            <X />
+          </button>
+        </div>
+        <p className="eyebrow">Local sample · Customer conversation</p>
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            send(input.text);
+          }}
+        >
+          <div className="grid grid-cols-2 gap-3">
+            <label>
+              Contact ID
+              <input
+                required
+                maxLength={80}
+                disabled={busy || conversation.length > 0}
+                value={input.contact}
+                placeholder="e.g. Sharma-1"
+                onChange={(e) =>
+                  setInput({ ...input, contact: e.target.value })
+                }
+              />
+            </label>
+            <label>
+              Channel
+              <select
+                disabled={busy || conversation.length > 0}
+                value={input.channel}
+                onChange={(e) =>
+                  setInput({ ...input, channel: e.target.value })
+                }
+              >
+                <option>WhatsApp</option>
+                <option>Phone</option>
+              </select>
+            </label>
+          </div>
+          {error && <p role="alert">Orders unavailable. {error}</p>}
+          {current && (
+            <div className="current">
+              <small>
+                {current.id} · {label(current)} · v{current.revision}
+              </small>
+              {current.change && (
+                <b className="block">
+                  {current.change.cancel ? "Cancel" : "Revise"}{" "}
+                  {current.change.target}
+                </b>
+              )}
+              <p>
+                {current.lines
+                  ?.map(
+                    (l) =>
+                      l.qty +
+                      " × " +
+                      l.dish +
+                      (l.note ? " (" + l.note + ")" : ""),
+                  )
+                  .join(", ")}{" "}
+                {current.total != null && amount(current.total)}
+              </p>
+              <p>
+                {current.mode} {current.time} {current.address}{" "}
+                {current.payment}
+              </p>
+            </div>
+          )}
+          <div aria-live="polite">
+            {conversation.slice(-2).map((line, i) => (
+              <p key={i} className={i ? "response" : "sent"}>
+                {line}
+              </p>
+            ))}
+          </div>
+          {notice && <p role="alert">{notice}</p>}
+          <label>
+            Customer message
+            <textarea
+              maxLength={2000}
+              rows={2}
+              required
+              disabled={busy}
+              placeholder="2 chicken biryani pickup 8:45 pm"
+              value={input.text}
+              onChange={(e) => setInput({ ...input, text: e.target.value })}
+            />
+          </label>
+          <fieldset disabled={busy || !!error} className="flex flex-wrap gap-2">
+            <button
+              className="btn blue"
+              disabled={!contact || !input.text.trim()}
+            >
+              <Send size={16} />
+              Send
+            </button>
+            {pending &&
+              pending.total != null &&
+              (!pending.change || pending.change.approved) &&
+              !input.text && (
+                <button
+                  type="button"
+                  className="btn yellow"
+                  onClick={() =>
+                    send("confirm " + pending.id + " v" + pending.revision)
+                  }
+                >
+                  Confirm {amount(pending.total)}
+                </button>
+              )}
+            {pending && (
+              <button
+                className="link"
+                type="button"
+                onClick={() => send("discard")}
+              >
+                Discard draft
+              </button>
+            )}
+          </fieldset>
+        </form>
+        <a
+          href="#desk"
+          className="link flex gap-2 items-center"
+          onClick={() => dialog.current?.close()}
+        >
+          <Clock3 size={16} />
+          View order desk
+        </a>
+      </dialog>
+    </>
+  );
+}

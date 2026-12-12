@@ -14,5 +14,7 @@ node_modules/
 .env.*
 !.env.example
 /data/*.sqlite*
-IMPLEMENTATION.md
 /Zaika-Corner.zip
+.next/
+/web/next-env.d.ts
+*.tsbuildinfo

@@ -1,6 +1,14 @@
+import { revise } from "./edits.ts";
 import { ZodError } from "zod";
 import { randomUUID } from "node:crypto";
-import { describe, parse, names, type Details, type Line } from "./menu.ts";
+import {
+  describe,
+  parse,
+  names,
+  type Details,
+  type Message,
+  type Line,
+} from "./menu.ts";
 import { type Order, type Store, type Stock } from "./store.ts";
 
 const active = ["confirmed", "cooking", "ready"];
@@ -81,7 +89,7 @@ function check(o: Order, stock: Stock, original?: Order) {
             alternative +
             " ₹" +
             stock[alternative].price / 100 +
-            " chahiye? Nayi list aur quantity bhejiye."
+            " chahiye? ‘replace all’ ke saath poori list aur quantity bhejiye."
           : " Counter se check kijiye.")
       );
     }
@@ -162,7 +170,7 @@ export function customer(
   event: string,
   text: string,
   channel = "WhatsApp",
-  extracted?: Details,
+  extracted?: Message,
 ) {
   return store.receive(owner, event, JSON.stringify([channel, text]), () => {
     const value = text.trim().toLowerCase();
@@ -235,7 +243,7 @@ export function customer(
     }
     if (pending?.change)
       return "Change pending. Check status or discard this request first.";
-    let fields: Details;
+    let fields: Message;
     try {
       fields = extracted ?? parse(text);
     } catch (error) {
@@ -243,7 +251,10 @@ export function customer(
         return "Please send a positive whole quantity for each dish.";
       throw error;
     }
-    if (/cancel|replace|instead|hata do/.test(value)) {
+    if (
+      /cancel|replace(?! all\b)|instead/.test(value) ||
+      (!pending && /hata do/.test(value))
+    ) {
       if (pending) return "Please finish or discard the current draft first.";
       if (!current || !active.includes(current.status))
         return accepted.length > 1 ? "Order ID bhejiye." : missing;
@@ -295,22 +306,19 @@ export function customer(
         }),
       );
     }
-    let lines = fields.lines;
-    if (pending?.lines?.some((l) => l.dish === "seekh")) {
-      const kind = value.match(/^(chicken|mutton)\b/)?.[1];
-      if (
-        kind &&
-        (!lines || (lines.length === 1 && lines[0].dish === kind + " seekh"))
-      )
-        lines = pending.lines.map((l) =>
-          l.dish === "seekh"
-            ? {
-                ...l,
-                dish: kind === "chicken" ? "chicken seekh" : "mutton seekh",
-              }
-            : l,
-        );
-    }
+    if (pending && ref && pending.id !== ref)
+      return "Please finish or discard the current draft first.";
+    const { edit, ...updates } = fields;
+    const lines = pending
+      ? revise(pending.lines ?? [], text, fields)
+      : fields.lines;
+    if (typeof lines === "string") return lines;
+    if (
+      !pending &&
+      (/\b(remove|hatao|delete)\b/.test(value) ||
+        (edit && edit.action !== "add" && edit.action !== "replace"))
+    )
+      return "No open draft. Please check status or send a new order.";
     if (
       !lines &&
       !pending &&
@@ -322,8 +330,8 @@ export function customer(
     if (!lines && !Object.values(fields).some(Boolean))
       return "Items aur quantity bhejiye, jaise 1 chicken biryani pickup. Menu ke liye menu likhiye.";
     const o = pending
-      ? { ...pending, ...fields, revision: pending.revision + 1 }
-      : draft(owner, channel, fields);
+      ? { ...pending, ...updates, revision: pending.revision + 1 }
+      : draft(owner, channel, updates);
     if (lines) o.lines = lines;
     if (o.mode === "pickup") delete o.address;
     return quote(store, o);

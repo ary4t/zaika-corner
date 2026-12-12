@@ -25,14 +25,28 @@ export function queue(store: Store) {
         .join(", "),
   ].join("\n");
 }
-export function staff(store: Store, event: string, command: string) {
-  return store.receive("staff:Faizan", event, command, () => {
+export function staff(
+  store: Store,
+  event: string,
+  command: string,
+  expectedStock?: number,
+) {
+  const request =
+    expectedStock === undefined
+      ? command
+      : JSON.stringify([command, expectedStock]);
+  return store.receive("staff:Faizan", event, request, () => {
     const stock = command.match(/^stock (.+) (\d+)$/);
     if (
       stock &&
       names.some((n) => n === stock[1]) &&
       Number.isSafeInteger(Number(stock[2]))
     ) {
+      if (
+        expectedStock !== undefined &&
+        store.stock()[stock[1]]?.available !== expectedStock
+      )
+        return "Stock changed. Refresh and retry.";
       const result = store.db
         .prepare("UPDATE menu SET available=? WHERE dish=?")
         .run(Number(stock[2]), stock[1]);
