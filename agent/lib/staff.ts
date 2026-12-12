@@ -88,8 +88,12 @@ export function staff(
       ready: o.mode === "delivery" ? "dispatched" : "collected",
     };
     if (action === "paid") o.paid = true;
-    else if (next[o.status] === action) o.status = action as Status;
-    else return "Invalid transition.";
+    else if (next[o.status] === action) {
+      o.status = action as Status;
+      if (action === "cooking" && !o.cookingStartedAt) {
+        o.cookingStartedAt = new Date().toISOString();
+      }
+    } else return "Invalid transition.";
     o.revision++;
     store.save(o);
     return ticket(o);

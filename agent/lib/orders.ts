@@ -5,6 +5,7 @@ import {
   describe,
   parse,
   names,
+  targetsPattern,
   type Details,
   type Message,
   type Line,
@@ -319,12 +320,14 @@ export function customer(
         (edit && edit.action !== "add" && edit.action !== "replace"))
     )
       return "No open draft. Please check status or send a new order.";
+    const mentionedTargets = value.match(targetsPattern) ?? [];
     if (
-      !lines &&
       !pending &&
-      !fields.mode &&
-      !fields.address &&
-      /biryani|seekh|galouti|roti/.test(value)
+      ((!lines &&
+        !fields.mode &&
+        !fields.address &&
+        mentionedTargets.length > 0) ||
+        (!extracted && mentionedTargets.length > (lines?.length ?? 0)))
     )
       return "Kitni plates chahiye? Please include a quantity for each item.";
     if (!lines && !Object.values(fields).some(Boolean))

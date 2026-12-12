@@ -10,7 +10,7 @@ Use Node.js 24.12.0 and npm from the project root. Run `npm ci` to install the l
 
 Run `npm run web` and open [Zaika Corner](http://127.0.0.1:3000). Choose **Try this order**, review the sample message, press **Send** and confirm the quote. Open **Kitchen** to start cooking. **Order desk** shows drafts and accepted tickets. **Stock** changes the available portions used by the next order check.
 
-The dashboard is a local staff console built with Next.js, React and Tailwind. Anyone with access to it can perform cashier actions. It shares the CLI database, uses the offline order parser and refreshes every four seconds. For a production-mode local preview, run `npm run web:build` followed by `npm run web:start` with the development server stopped.
+The dashboard is a local staff console built with Next.js, React and Tailwind. Anyone with access to it can perform cashier actions. It shares the CLI database, defaults to the offline order parser, and refreshes every four seconds. When `AI_GATEWAY_API_KEY` is configured in `.env.local` on the server (with optional `ZAIKA_AI_MODEL`, defaulting to `openai/gpt-5-mini`), the cashier can opt into **AI Gateway** mode inside the Order desk dialog; the active mode is shown before sending. For a production-mode local preview, run `npm run web:build` followed by `npm run web:start` with the development server stopped.
 
 ## Run the Friday rush
 
@@ -80,6 +80,8 @@ Use `npm run desk --` followed by the arguments below. Replace ID and version pl
 | `staff stock chicken seekh 6` | Set six available plates. Stock changes apply on the next check. |
 | `staff cooking ID v1` | Start an accepted ticket. Use the new revision for `ready`, then `collected` or `dispatched`. |
 | `staff paid ID v2` | Record a verified payment and advance the revision. |
+| `staff delays [MIN]` | Check overdue `cooking` tickets (`>= MIN` or `ZAIKA_DELAY_MINUTES`) and record one delay notice per ticket. |
+| `voice V1 "1 veg biryani no spice pickup"` | Process a voice-note transcript through the order service (`Transcript` channel). |
 | `chat C01 "Cancel the seekh from my order, add 2 galouti instead."` | Propose a replacement. Use `cancel order` for a full cancellation. |
 | `staff approve CHANGE_ID v1` or `staff reject CHANGE_ID v1` | Decide on the **Review** row. The original ticket remains active until the customer confirms an approved change. |
 | `chat C01 status` then `chat C01 haan` | Read and accept the revised quote. A changed original requires a new request. Use `discard` to clear a draft. |
@@ -112,8 +114,29 @@ Use `remove roti` to remove the entire line or `replace all 1 veg biryani 2 roti
 | Command | Check |
 | --- | --- |
 | `npm run check` | TypeScript contracts across the agent, scripts, tests and evals. |
-| `npm test` | Ownership, retries, last-plate race, rollback, stock changes, quantities and staff decisions. |
+| `npm test` | Ownership, retries, last-plate race, rollback, stock changes, AI mode, webhooks, staff auth, voice notes, delays, and a11y checks. |
 | `npm run eval` | Start a temporary local eve server and test draft edits, pickup, status and sell-out with the scripted model in a separate disposable database. |
 | `npx eve build` | Compile the agent into local build output. |
+
+## Environment variables & external modes
+
+Keep all secrets in a private `.env.local` on the server. Without these variables, the local offline demo, `npm test`, `npm run replay`, and dashboard remain runnable.
+
+| Variable | Purpose |
+| --- | --- |
+| `AI_GATEWAY_API_KEY` | Enables live AI Gateway extraction (`openai/gpt-5-mini` default) and Whisper audio transcription. |
+| `ZAIKA_AI_MODEL` | Optional language model override for AI Gateway extraction. |
+| `ZAIKA_TRANSCRIPTION_MODEL` | Optional transcription model override (default `openai/whisper-1`). |
+| `ZAIKA_STAFF_TOKEN` | Requires staff authentication (`HttpOnly` cookie via `/api/staff/session` or Bearer token) for `staff`, `stock`, and `delays` actions. |
+| `ZAIKA_ALLOW_REMOTE` | Set to `1` only when exposing the console beyond loopback (requires `ZAIKA_STAFF_TOKEN`). |
+| `ZAIKA_WHATSAPP_APP_SECRET` | Verifies `X-Hub-Signature-256` HMAC signatures on `POST /api/whatsapp`. |
+| `ZAIKA_WHATSAPP_VERIFY_TOKEN` | Verifies Meta webhook setup challenges on `GET /api/whatsapp`. |
+| `ZAIKA_WHATSAPP_TOKEN` / `ZAIKA_WHATSAPP_PHONE_ID` | Optional outbound WhatsApp Cloud API credentials; replies are also logged in SQLite `outbound_messages`. |
+| `ZAIKA_DELAY_MINUTES` | Minutes after `cooking` starts before a ticket is marked overdue (default `25`). |
+
+### Simulated vs. live checks
+
+- **Simulated checks:** `npm test` (21 tests), `npm run replay`, `npm run check`, and `npm run web:build` verify the order service, AI extraction (`MockLanguageModelV4`), webhook signatures & delivery deduplication, staff token auth, voice-note transcription/missing-quantity guards, delay persistence across restarts, and dashboard markup/a11y rules locally without live credentials.
+- **Live checks & known limitations:** Live AI Gateway extraction (`AI_GATEWAY_API_KEY`), live WhatsApp Cloud outbound delivery (`ZAIKA_WHATSAPP_TOKEN`), and live audio transcription require external credentials and were not exercised against external APIs in the offline test run. The `eve` CLI (`npm run eval`, `npm run offline`, `npm run dev`, `npx eve build`) requires Node.js `>=24`.
 
 Node 24.12 may print an experimental SQLite warning. The agent supplies a context window so offline builds can proceed when eve cannot fetch the Gateway catalog.

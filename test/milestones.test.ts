@@ -1,0 +1,407 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { createHmac } from "node:crypto";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { checkDelays } from "../agent/lib/delays.ts";
+import { customer } from "../agent/lib/orders.ts";
+import { staff } from "../agent/lib/staff.ts";
+import { openDemo, Store, type Order } from "../agent/lib/store.ts";
+import { processVoiceOrder } from "../agent/lib/voice.ts";
+import { deskGet, deskPost } from "../web/lib/desk.ts";
+import { whatsappGet, whatsappPost } from "../web/lib/whatsapp.ts";
+import {
+  DELETE as sessionDelete,
+  POST as sessionPost,
+} from "../web/app/api/staff/session/route.ts";
+
+function sign(body: string, secret: string) {
+  return "sha256=" + createHmac("sha256", secret).update(body).digest("hex");
+}
+
+function setupTempDesk(t: test.TestContext) {
+  const cwd = process.cwd();
+  const directory = mkdtempSync(join(tmpdir(), "zaika-m89-"));
+  process.chdir(directory);
+  const db = openDemo();
+  db.reset();
+  t.after(() => {
+    db.db.close();
+    process.chdir(cwd);
+    rmSync(directory, { recursive: true, force: true });
+  });
+  return { directory, db };
+}
+
+test("WhatsApp webhook verifies signatures, separates same-name senders, deduplicates deliveries, and matches outbound replies", async (t) => {
+  const { db } = setupTempDesk(t);
+  const secret = "wa-test-secret";
+  const url = "http://127.0.0.1:3000/api/whatsapp";
+  const sentOutbound: Array<{ recipient: string; body: string; orderId?: string }> =
+    [];
+
+  const sendOutbound = async (msg: {
+    recipient: string;
+    body: string;
+    deliveryId: string;
+    orderId?: string;
+  }) => {
+    sentOutbound.push({
+      recipient: msg.recipient,
+      body: msg.body,
+      orderId: msg.orderId,
+    });
+    return { status: "sent-test" };
+  };
+
+  const badBody = JSON.stringify({
+    senderId: "919800000001",
+    senderName: "Sharma ji",
+    deliveryId: "wamid.bad",
+    text: "1 chicken seekh pickup",
+  });
+  const invalidSig = await whatsappPost(
+    new Request(url, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "x-hub-signature-256": "sha256=" + "0".repeat(64),
+      },
+      body: badBody,
+    }),
+    { secret, sendOutbound },
+  );
+  assert.equal(invalidSig.status, 401);
+  assert.equal(db.list().length, 0);
+
+  async function deliver(payload: object) {
+    const raw = JSON.stringify(payload);
+    return whatsappPost(
+      new Request(url, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "x-hub-signature-256": sign(raw, secret),
+        },
+        body: raw,
+      }),
+      { secret, sendOutbound },
+    );
+  }
+
+  // Two different senders both named "Sharma ji"
+  const s1Draft = await deliver({
+    entry: [
+      {
+        changes: [
+          {
+            value: {
+              contacts: [{ wa_id: "919800000001", profile: { name: "Sharma ji" } }],
+              messages: [
+                {
+                  id: "wamid.s1.1",
+                  from: "919800000001",
+                  type: "text",
+                  text: { body: "1 chicken seekh pickup 8:45 pm" },
+                },
+              ],
+            },
+          },
+        ],
+      },
+    ],
+  });
+  assert.equal(s1Draft.status, 200);
+
+  const s2Draft = await deliver({
+    senderId: "919800000002",
+    senderName: "Sharma ji",
+    deliveryId: "wamid.s2.1",
+    text: "2 chicken biryani delivery Address: 32 Aliganj",
+  });
+  assert.equal(s2Draft.status, 200);
+
+  // Confirm Sharma-1 and replay duplicate delivery ID -> only one stock deduction & one outbound reply
+  const confirmPayload = {
+    senderId: "919800000001",
+    senderName: "Sharma ji",
+    deliveryId: "wamid.s1.confirm",
+    text: "haan",
+  };
+  const firstConfirm = await deliver(confirmPayload);
+  const firstJson = (await firstConfirm.json()) as {
+    processed: Array<{ reply: string; outbound: { orderId?: string } }>;
+  };
+  assert.match(firstJson.processed[0].reply, /confirmed/);
+  assert.equal(db.stock()["chicken seekh"].available, 0);
+
+  const countBeforeReplay = sentOutbound.length;
+  const replayConfirm = await deliver(confirmPayload);
+  const replayJson = (await replayConfirm.json()) as {
+    processed: Array<{ reply: string }>;
+  };
+  assert.equal(replayJson.processed[0].reply, firstJson.processed[0].reply);
+  assert.equal(sentOutbound.length, countBeforeReplay);
+  assert.equal(db.stock()["chicken seekh"].available, 0);
+
+  // Confirm Sharma-2 separately and verify distinct order IDs & outbound matching
+  const s2Confirm = await deliver({
+    senderId: "919800000002",
+    senderName: "Sharma ji",
+    deliveryId: "wamid.s2.confirm",
+    text: "haan",
+  });
+  const s2Json = (await s2Confirm.json()) as {
+    processed: Array<{ reply: string; outbound: { orderId?: string; recipient: string } }>;
+  };
+  const s1Id = firstJson.processed[0].outbound.orderId;
+  const s2Id = s2Json.processed[0].outbound.orderId;
+  assert.ok(s1Id && s2Id && s1Id !== s2Id);
+  assert.equal(s2Json.processed[0].outbound.recipient, "919800000002");
+  assert.equal(db.outbound().length, 4);
+
+  // Customer cannot approve their own change request
+  await deliver({
+    senderId: "919800000001",
+    deliveryId: "wamid.s1.change",
+    text: "cancel order",
+  });
+  const changeDraft = db.list("wa:919800000001")[0];
+  await deliver({
+    senderId: "919800000001",
+    deliveryId: "wamid.s1.spoof-approve",
+    text: `approve ${changeDraft.id} v1`,
+  });
+  assert.equal(db.list("wa:919800000001")[0].change?.approved, false);
+
+  // Webhook verification challenge check
+  const prevVerify = process.env.ZAIKA_WHATSAPP_VERIFY_TOKEN;
+  process.env.ZAIKA_WHATSAPP_VERIFY_TOKEN = "verify-xyz";
+  t.after(() => {
+    if (prevVerify === undefined) delete process.env.ZAIKA_WHATSAPP_VERIFY_TOKEN;
+    else process.env.ZAIKA_WHATSAPP_VERIFY_TOKEN = prevVerify;
+  });
+  const challenge = whatsappGet(
+    new Request(
+      url + "?hub.mode=subscribe&hub.verify_token=verify-xyz&hub.challenge=9911",
+    ),
+  );
+  assert.equal(challenge.status, 200);
+  assert.equal(await challenge.text(), "9911");
+});
+
+test("staff authentication guards staff, stock, and delay actions without leaking tokens", async (t) => {
+  const { db } = setupTempDesk(t);
+  const prevToken = process.env.ZAIKA_STAFF_TOKEN;
+  process.env.ZAIKA_STAFF_TOKEN = "faizan-secret-token";
+  t.after(() => {
+    if (prevToken === undefined) delete process.env.ZAIKA_STAFF_TOKEN;
+    else process.env.ZAIKA_STAFF_TOKEN = prevToken;
+  });
+
+  const host = "127.0.0.1:3000";
+  const origin = "http://" + host;
+  const url = origin + "/api/desk";
+  const baseHeaders = { host, origin, "content-type": "application/json" };
+
+  const getRes = deskGet(new Request(url, { headers: baseHeaders }));
+  const getJson = (await getRes.json()) as {
+    staffAuth: { required: boolean; authenticated: boolean };
+  };
+  assert.equal(getJson.staffAuth.required, true);
+  assert.equal(getJson.staffAuth.authenticated, false);
+  assert.equal(JSON.stringify(getJson).includes("faizan-secret-token"), false);
+
+  // Unauthenticated stock update must be rejected
+  const unauthStock = await deskPost(
+    new Request(url, {
+      method: "POST",
+      headers: baseHeaders,
+      body: JSON.stringify({
+        type: "stock",
+        event: crypto.randomUUID(),
+        dish: "roti",
+        available: 5,
+        expected: 20,
+      }),
+    }),
+  );
+  assert.equal(unauthStock.status, 401);
+  assert.equal(db.stock().roti.available, 20);
+
+  // Wrong token login fails
+  const badLogin = await sessionPost(
+    new Request(origin + "/api/staff/session", {
+      method: "POST",
+      headers: baseHeaders,
+      body: JSON.stringify({ token: "wrong" }),
+    }),
+  );
+  assert.equal(badLogin.status, 401);
+
+  // Valid token login sets HttpOnly cookie and grants staff access
+  const goodLogin = await sessionPost(
+    new Request(origin + "/api/staff/session", {
+      method: "POST",
+      headers: baseHeaders,
+      body: JSON.stringify({ token: "faizan-secret-token" }),
+    }),
+  );
+  assert.equal(goodLogin.status, 200);
+  const cookie = goodLogin.headers.get("set-cookie")?.split(";")[0] ?? "";
+  assert.match(cookie, /^zaika_staff=/);
+
+  const authStock = await deskPost(
+    new Request(url, {
+      method: "POST",
+      headers: { ...baseHeaders, cookie },
+      body: JSON.stringify({
+        type: "stock",
+        event: crypto.randomUUID(),
+        dish: "roti",
+        available: 5,
+        expected: 20,
+      }),
+    }),
+  );
+  assert.equal(authStock.status, 200);
+  assert.equal(db.stock().roti.available, 5);
+
+  const logout = sessionDelete(
+    new Request(origin + "/api/staff/session", {
+      method: "DELETE",
+      headers: { host, origin },
+    }),
+  );
+  assert.match(logout.headers.get("set-cookie") ?? "", /Max-Age=0/);
+});
+
+test("voice note workflow handles failed transcription, missing quantities, and distinct per-dish spice notes", async () => {
+  const store = new Store(":memory:");
+  store.reset();
+
+  // Failed / inaudible transcription reserves no stock
+  const failed = await processVoiceOrder(store, {
+    owner: "V1",
+    event: "1",
+    audioBase64: Buffer.from("fake-audio").toString("base64"),
+    transcriber: async () => {
+      throw new Error("audio unreadable");
+    },
+  });
+  assert.equal(failed.ok, false);
+  assert.match(failed.reply, /Voice note samajh nahi aaya/);
+  assert.equal(store.list("V1").length, 0);
+
+  // Missing quantity for one of the dishes must ask for clarification and reserve zero stock
+  const missingQty = await processVoiceOrder(store, {
+    owner: "V1",
+    event: "2",
+    transcript: "Ek veg biryani no spice aur chicken biryani normal pickup",
+  });
+  assert.equal(missingQty.ok, true);
+  assert.match(missingQty.reply, /Kitni plates chahiye/);
+  assert.equal(store.list("V1").length, 0);
+  assert.equal(store.stock()["veg biryani"].available, 20);
+  assert.equal(store.stock()["chicken biryani"].available, 20);
+
+  // Clear voice transcript with two dishes and different spice instructions
+  const quoted = await processVoiceOrder(store, {
+    owner: "V1",
+    event: "3",
+    audioBase64: Buffer.from("good-audio").toString("base64"),
+    transcriber: async () =>
+      "Ek veg biryani bilkul teekha nahi aur ek chicken biryani normal pickup 9:00 pm",
+  });
+  assert.equal(quoted.ok, true);
+  assert.match(quoted.reply, /₹380/);
+  customer(store, "V1", "4", "haan", "Transcript");
+  const saved = store.list("V1")[0];
+  assert.equal(saved.status, "confirmed");
+  assert.deepEqual(saved.lines, [
+    { dish: "veg biryani", qty: 1, note: "no spice" },
+    { dish: "chicken biryani", qty: 1, note: "normal" },
+  ]);
+  assert.equal(store.stock()["veg biryani"].available, 19);
+  assert.equal(store.stock()["chicken biryani"].available, 19);
+  store.db.close();
+});
+
+test("delay checks persist across restarts and notify once only for overdue cooking tickets", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "zaika-delay-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const file = join(dir, "delay.sqlite");
+
+  let store = new Store(file);
+  store.reset();
+
+  const createTicket = (owner: string, ev: string) => {
+    customer(store, owner, ev + "a", "1 roti pickup");
+    customer(store, owner, ev + "b", "haan");
+    return store.list(owner)[0];
+  };
+
+  const overdueTicket = createTicket("D1", "1");
+  const readyTicket = createTicket("D2", "2");
+  const cancelledTicket = createTicket("D3", "3");
+
+  staff(store, "s1", `cooking ${overdueTicket.id} v1`);
+  staff(store, "s2", `cooking ${readyTicket.id} v1`);
+  staff(store, "s3", `ready ${readyTicket.id} v2`);
+  customer(store, "D3", "3c", "cancel order");
+  const cancelReq = store.list("D3")[0];
+  staff(store, "s4", `approve ${cancelReq.id} v1`);
+  customer(store, "D3", "3d", "haan");
+
+  // Backdate cookingStartedAt to 35 minutes ago for overdue & ready/cancelled checks
+  const thirtyFiveMinsAgo = new Date(Date.now() - 35 * 60_000).toISOString();
+  for (const row of store.list()) {
+    if (row.id === overdueTicket.id || row.id === readyTicket.id || row.id === cancelledTicket.id) {
+      row.cookingStartedAt = thirtyFiveMinsAgo;
+      store.save(row);
+    }
+  }
+
+  const delivered: string[] = [];
+  const firstRun = await checkDelays(store, {
+    thresholdMinutes: 25,
+    recipient: "imran-desk",
+    sendNotice: (n) => {
+      delivered.push(n.orderId);
+    },
+  });
+  assert.deepEqual(delivered, [overdueTicket.id]);
+  assert.equal(firstRun.sent.length, 1);
+
+  // Close and reopen SQLite to verify persistence across restarts
+  store.db.close();
+  store = new Store(file);
+
+  const secondRun = await checkDelays(store, {
+    thresholdMinutes: 25,
+    recipient: "imran-desk",
+    sendNotice: (n) => {
+      delivered.push(n.orderId);
+    },
+  });
+  assert.equal(secondRun.sent.length, 0);
+  assert.deepEqual(delivered, [overdueTicket.id]);
+  assert.equal(store.delayNotifications().length, 1);
+  assert.equal(store.delayNotifications()[0].orderId, overdueTicket.id);
+  store.db.close();
+});
+
+test("dashboard markup and styles include keyboard dialog focus return and accessibility controls", () => {
+  const root = resolve(process.cwd());
+  const page = readFileSync(join(root, "web/app/page.tsx"), "utf8");
+  const css = readFileSync(join(root, "web/app/globals.css"), "utf8");
+
+  assert.match(page, /aria-labelledby="desk-dialog-title"/);
+  assert.match(page, /onClose=\{\(\) => opener\.current\?\.focus\(\)\}/);
+  assert.match(page, /aria-live="polite"/);
+  assert.match(page, /aria-label="Close"/);
+  assert.match(page, /aria-label="Refresh"/);
+  assert.match(css, /min-height:\s*44px/);
+  assert.match(css, /prefers-reduced-motion:\s*reduce/);
+});

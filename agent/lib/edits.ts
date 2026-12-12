@@ -1,12 +1,13 @@
-import { dish, normalize, parseNote, type Line, type Message } from "./menu.ts";
+import {
+  dish,
+  normalize,
+  parseNote,
+  targetsPattern,
+  type Line,
+  type Message,
+} from "./menu.ts";
 
 type Edit = NonNullable<Message["edit"]>;
-const targetsPattern = new RegExp(
-  "\\b(?:" +
-    [...dish.options, "biryani"].sort((a, b) => b.length - a.length).join("|") +
-    ")\\b",
-  "g",
-);
 const clarify =
   "Kaunsi dish aur kya change karna hai? Jaise ‘add 2 roti’, ‘roti 3 kar do’ ya ‘remove roti’.";
 const wholeQuantity = "Quantity positive whole number mein bhejiye.";
@@ -31,6 +32,12 @@ function intent(text: string, model?: Edit): Edit | undefined {
   if (/\b(don't|dont|do not|mat)\b/.test(value) || (remove && (add || set)))
     return { action: "clarify" };
   if (add || replacing) return { action: replacing ? "replace" : "add" };
+  if (
+    (model?.action === "add" || model?.action === "replace") &&
+    !remove &&
+    !set
+  )
+    return { action: model.action };
   const note = parseNote(value);
   const action = remove
     ? "remove"
