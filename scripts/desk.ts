@@ -1,19 +1,39 @@
 import { randomUUID } from "node:crypto";
+import { checkDelays, delayThresholdMinutes } from "../agent/lib/delays.ts";
 import { customer } from "../agent/lib/orders.ts";
 import { queue, staff } from "../agent/lib/staff.ts";
 import { openDemo } from "../agent/lib/store.ts";
+import { processVoiceOrder } from "../agent/lib/voice.ts";
+
 const [action, contact, ...rest] = process.argv.slice(2);
 const store = openDemo();
 const event = process.env.ZAIKA_EVENT ?? randomUUID();
+
 try {
   console.log("Zaika Corner • Sample data");
   if (action === "reset") {
     store.reset();
     console.log(queue(store));
-  } else if (action === "tickets") console.log(queue(store));
-  else if (action === "staff" && contact)
+  } else if (action === "tickets") {
+    console.log(queue(store));
+  } else if (action === "staff" && contact === "delays") {
+    const minutes = rest[0] ? Number(rest[0]) : delayThresholdMinutes();
+    const result = await checkDelays(store, { thresholdMinutes: minutes });
+    console.log(
+      result.sent.length
+        ? result.sent.map((n) => n.message).join("\n")
+        : `No new overdue cooking tickets (>= ${result.thresholdMinutes} min).`,
+    );
+  } else if (action === "staff" && contact) {
     console.log(staff(store, event, [contact, ...rest].join(" ")));
-  else if (["chat", "phone"].includes(action) && contact && rest.length)
+  } else if (action === "voice" && contact && rest.length) {
+    const result = await processVoiceOrder(store, {
+      owner: "demo:" + contact,
+      event,
+      transcript: rest.join(" "),
+    });
+    console.log(result.reply);
+  } else if (["chat", "phone"].includes(action) && contact && rest.length) {
     console.log(
       customer(
         store,
@@ -23,9 +43,9 @@ try {
         action === "phone" ? "Phone" : "WhatsApp",
       ),
     );
-  else {
+  } else {
     console.error(
-      "Use chat CONTACT MESSAGE | phone CONTACT NOTE | staff COMMAND | tickets | reset",
+      "Use chat CONTACT MESSAGE | phone CONTACT NOTE | voice CONTACT TRANSCRIPT | staff COMMAND | staff delays [MIN] | tickets | reset",
     );
     process.exitCode = 1;
   }

@@ -10,9 +10,16 @@ import {
   Check,
   Clock3,
   Search,
+  Sparkles,
+  Lock,
+  BellRing,
 } from "lucide-react";
 import Home from "../components/Home";
-import type { Order, Stock } from "../../agent/lib/store.ts";
+import type {
+  DelayNotification,
+  Order,
+  Stock,
+} from "../../agent/lib/store.ts";
 
 const sections = {
   home: "Overview",
@@ -21,14 +28,30 @@ const sections = {
   stock: "Stock",
 };
 type Section = keyof typeof sections;
-type Snapshot = { orders: Order[]; stock: Stock; reply: string };
+type AiInfo = { configured: boolean; model: string };
+type Snapshot = {
+  orders: Order[];
+  stock: Stock;
+  reply: string;
+  ai?: AiInfo;
+  delays?: {
+    thresholdMinutes: number;
+    overdueIds: string[];
+    notifications: DelayNotification[];
+  };
+  staffAuth?: {
+    required: boolean;
+    authenticated: boolean;
+  };
+};
+type ExtractionMode = "offline" | "ai";
 type Input = { contact: string; channel: string; text: string };
 const initial = { contact: "", channel: "WhatsApp", text: "" };
 function amount(paise: number) {
   return "₹" + (paise / 100).toLocaleString("en-IN");
 }
 function name(o: Order) {
-  return o.owner.replace(/^demo:/, "");
+  return o.owner.replace(/^(demo|eve|wa):/, "");
 }
 function timestamp(iso: string) {
   return new Date(iso).toLocaleTimeString("en-IN", {
@@ -62,8 +85,12 @@ export default function Page() {
   const [filter, setFilter] = useState("Active");
   const [search, setSearch] = useState("");
   const [input, setInput] = useState(initial);
+  const [extractionMode, setExtractionMode] =
+    useState<ExtractionMode>("offline");
+  const [staffToken, setStaffToken] = useState("");
   const [conversation, setConversation] = useState<string[]>([]);
   const dialog = useRef<HTMLDialogElement>(null);
+  const opener = useRef<HTMLElement | null>(null);
   const sequence = useRef(0);
   const retry = useRef({ payload: "", event: "" });
   async function refresh() {
@@ -131,6 +158,10 @@ export default function Page() {
     }
   }
   function open(values: Partial<Input> = {}) {
+    opener.current =
+      document.activeElement instanceof HTMLElement
+        ? document.activeElement
+        : null;
     setInput({ ...initial, ...values });
     setConversation([]);
     setNotice("");
@@ -138,10 +169,56 @@ export default function Page() {
   }
   async function send(text: string) {
     if (!input.contact.trim() || !text.trim()) return;
-    const result = await submit({ type: "message", ...input, text });
+    const mode = data?.ai?.configured ? extractionMode : "offline";
+    const payload =
+      input.channel === "Transcript"
+        ? {
+            type: "voice",
+            contact: input.contact,
+            transcript: text,
+            mode,
+          }
+        : { type: "message", ...input, mode, text };
+    const result = await submit(payload);
     if (!result) return;
     setConversation((prev) => [...prev, text, result.reply]);
     setInput({ ...input, text: "" });
+  }
+  async function signInStaff(token: string) {
+    if (busy || !token.trim()) return;
+    setBusy(true);
+    setNotice("");
+    try {
+      const res = await fetch("/api/staff/session", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ token }),
+      });
+      const body = await res.json();
+      if (!res.ok) throw Error(body.error);
+      setStaffToken("");
+      setNotice("Staff session active.");
+      await refresh();
+    } catch (e) {
+      setNotice(e instanceof Error ? e.message : "Staff sign-in failed.");
+    } finally {
+      setBusy(false);
+    }
+  }
+  async function signOutStaff() {
+    if (busy) return;
+    setBusy(true);
+    try {
+      await fetch("/api/staff/session", { method: "DELETE" });
+      setNotice("Staff session signed out.");
+      await refresh();
+    } finally {
+      setBusy(false);
+    }
+  }
+  async function checkKitchenDelays() {
+    const result = await submit({ type: "delays" });
+    if (result) setNotice(result.reply);
   }
   async function act(o: Order, command: string) {
     const result = await submit({
@@ -176,6 +253,12 @@ export default function Page() {
       !closed.includes(o.status) &&
       o.status !== "draft",
   );
+  const aiConfigured = Boolean(data?.ai?.configured);
+  const activeMode: ExtractionMode = aiConfigured ? extractionMode : "offline";
+  const staffLocked = Boolean(
+    data?.staffAuth?.required && !data?.staffAuth?.authenticated,
+  );
+  const overdueSet = new Set(data?.delays?.overdueIds ?? []);
   const current = pending ?? active;
   return (
     <>
@@ -235,11 +318,53 @@ export default function Page() {
             <span>.</span>
           </h1>
           {notice && (
-            <div role="status" className="response">
+            <div role="status" aria-live="polite" className="response">
               {notice}
               <button aria-label="Dismiss" onClick={() => setNotice("")}>
                 <X size={18} />
               </button>
+            </div>
+          )}
+          {data?.staffAuth?.required && (
+            <div className="mode-box mb-5">
+              {staffLocked ? (
+                <form
+                  className="flex flex-wrap items-end gap-3"
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    signInStaff(staffToken);
+                  }}
+                >
+                  <label className="flex-1 min-w-[200px]">
+                    <span className="inline-flex items-center gap-1">
+                      <Lock size={14} /> Staff access token
+                    </span>
+                    <input
+                      type="password"
+                      required
+                      disabled={busy}
+                      placeholder="Enter cashier token"
+                      value={staffToken}
+                      onChange={(e) => setStaffToken(e.target.value)}
+                    />
+                  </label>
+                  <button className="btn blue" disabled={busy || !staffToken.trim()}>
+                    Sign in
+                  </button>
+                </form>
+              ) : (
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="tag ready">Staff session authenticated</span>
+                  <button
+                    type="button"
+                    className="link"
+                    disabled={busy}
+                    onClick={signOutStaff}
+                  >
+                    Sign out
+                  </button>
+                </div>
+              )}
             </div>
           )}
           {!data ? (
@@ -284,7 +409,10 @@ export default function Page() {
                       defaultValue={item.available}
                     />
                   </label>
-                  <button disabled={busy || !!error} className="btn">
+                  <button
+                    disabled={busy || !!error || staffLocked}
+                    className="btn"
+                  >
                     <Check size={16} />
                     Save stock
                   </button>
@@ -313,16 +441,29 @@ export default function Page() {
                     </button>
                   ))}
                 </div>
-                <label className="search">
-                  <Search size={18} />
-                  <input
-                    type="search"
-                    placeholder="Search tickets"
-                    aria-label="Search tickets"
-                    value={search}
-                    onChange={(e) => setSearch(e.target.value)}
-                  />
-                </label>
+                <div className="flex flex-wrap items-center gap-3">
+                  {section === "kitchen" && (
+                    <button
+                      type="button"
+                      className="btn"
+                      disabled={busy || !!error || staffLocked}
+                      onClick={checkKitchenDelays}
+                    >
+                      <BellRing size={16} />
+                      Check delays ({overdueSet.size})
+                    </button>
+                  )}
+                  <label className="search">
+                    <Search size={18} />
+                    <input
+                      type="search"
+                      placeholder="Search tickets"
+                      aria-label="Search tickets"
+                      value={search}
+                      onChange={(e) => setSearch(e.target.value)}
+                    />
+                  </label>
+                </div>
               </div>
               {!visible.length ? (
                 <div className="empty">
@@ -362,13 +503,22 @@ export default function Page() {
                     return (
                       <article className="card" key={o.id}>
                         <div className="flex justify-between gap-2 items-center">
-                          <span
-                            className={
-                              "tag " + (o.change ? "review" : o.status)
-                            }
-                          >
-                            {label(o)}
-                          </span>
+                          <div className="flex flex-wrap gap-1 items-center">
+                            <span
+                              className={
+                                "tag " + (o.change ? "review" : o.status)
+                              }
+                            >
+                              {label(o)}
+                            </span>
+                            {overdueSet.has(o.id) && (
+                              <span className="tag review">
+                                {o.delayNotifiedAt
+                                  ? "Delay notified"
+                                  : "Overdue"}
+                              </span>
+                            )}
+                          </div>
                           <small>
                             {o.id} · v{o.revision}
                           </small>
@@ -377,6 +527,10 @@ export default function Page() {
                         <small>
                           {o.channel} · {o.mode ?? "Details pending"} {o.time} ·
                           Updated {timestamp(o.updated)}
+                          {o.cookingStartedAt
+                            ? " · Cooking since " +
+                              timestamp(o.cookingStartedAt)
+                            : ""}
                         </small>
                         {o.address && <p>{o.address}</p>}
                         {o.change && base?.revision !== o.change.base && (
@@ -423,7 +577,7 @@ export default function Page() {
                         )}
                         <fieldset
                           className="flex flex-wrap gap-2"
-                          disabled={busy || !!error}
+                          disabled={busy || !!error || staffLocked}
                         >
                           {o.change && !o.change.approved && (
                             <>
@@ -492,12 +646,14 @@ export default function Page() {
       )}
       <dialog
         ref={dialog}
+        aria-labelledby="desk-dialog-title"
+        onClose={() => opener.current?.focus()}
         onCancel={(e) => {
           if (busy) e.preventDefault();
         }}
       >
         <div className="flex justify-between items-center">
-          <h2>Order desk</h2>
+          <h2 id="desk-dialog-title">Order desk</h2>
           <button
             aria-label="Close"
             disabled={busy}
@@ -538,6 +694,7 @@ export default function Page() {
               >
                 <option>WhatsApp</option>
                 <option>Phone</option>
+                <option>Transcript</option>
               </select>
             </label>
           </div>
@@ -577,6 +734,41 @@ export default function Page() {
                 {line}
               </p>
             ))}
+          </div>
+          <div className="mode-box" role="group" aria-label="Order extraction mode">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className={"tag " + (activeMode === "ai" ? "confirmed" : "")}>
+                {activeMode === "ai"
+                  ? `Active: AI Gateway · ${data?.ai?.model ?? "openai/gpt-5-mini"}`
+                  : "Active: Offline parser"}
+              </span>
+              <div className="mode-switch">
+                <button
+                  type="button"
+                  disabled={busy}
+                  aria-pressed={activeMode === "offline"}
+                  onClick={() => setExtractionMode("offline")}
+                >
+                  Offline parser
+                </button>
+                <button
+                  type="button"
+                  disabled={busy || !aiConfigured}
+                  aria-pressed={activeMode === "ai"}
+                  onClick={() => setExtractionMode("ai")}
+                >
+                  <Sparkles size={14} />
+                  AI Gateway
+                </button>
+              </div>
+            </div>
+            <small>
+              {aiConfigured
+                ? activeMode === "ai"
+                  ? "Free-form Hinglish via AI Gateway. Prices, stock and confirmation stay in the order service."
+                  : "Deterministic parser active. Switch to AI Gateway for free-form Hinglish extraction."
+                : "Offline parser active. Set AI_GATEWAY_API_KEY in .env.local on the server to enable AI Gateway."}
+            </small>
           </div>
           {notice && <p role="alert">{notice}</p>}
           <label>

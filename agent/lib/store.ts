@@ -18,10 +18,28 @@ export type Order = Details & {
   revision: number;
   status: Status;
   updated: string;
+  cookingStartedAt?: string;
+  delayNotifiedAt?: string;
   decision?: string;
   total?: number;
   paid?: boolean;
   change?: { target: string; base: number; cancel: boolean; approved: boolean };
+};
+export type OutboundMessage = {
+  deliveryId: string;
+  actor: string;
+  recipient: string;
+  orderId?: string;
+  body: string;
+  status: string;
+  created: string;
+};
+export type DelayNotification = {
+  orderId: string;
+  revision: number;
+  recipient: string;
+  message: string;
+  notifiedAt: string;
 };
 export type Stock = Record<string, { available: number; price: number }>;
 export function openDemo(root = process.cwd()) {
@@ -41,6 +59,8 @@ export class Store {
  CREATE TABLE IF NOT EXISTS menu(dish TEXT PRIMARY KEY, available INTEGER NOT NULL CHECK(available>=0),price INTEGER NOT NULL);
  CREATE TABLE IF NOT EXISTS orders(id TEXT PRIMARY KEY,owner TEXT NOT NULL,body TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS receipts(actor TEXT, event TEXT, request TEXT, reply TEXT, created TEXT DEFAULT CURRENT_TIMESTAMP,PRIMARY KEY(actor,event));
+ CREATE TABLE IF NOT EXISTS outbound_messages(delivery_id TEXT PRIMARY KEY, actor TEXT NOT NULL, recipient TEXT NOT NULL, order_id TEXT, body TEXT NOT NULL, status TEXT NOT NULL, created TEXT DEFAULT CURRENT_TIMESTAMP);
+ CREATE TABLE IF NOT EXISTS delay_notifications(order_id TEXT PRIMARY KEY, revision INTEGER NOT NULL, recipient TEXT NOT NULL, message TEXT NOT NULL, notified_at TEXT NOT NULL);
  `);
   }
   transaction<T>(run: () => T): T {
@@ -57,7 +77,7 @@ export class Store {
   reset() {
     this.transaction(() => {
       this.db.exec(
-        "DELETE FROM orders; DELETE FROM receipts; DELETE FROM menu;",
+        "DELETE FROM orders; DELETE FROM receipts; DELETE FROM menu; DELETE FROM outbound_messages; DELETE FROM delay_notifications;",
       );
       const seed = this.db.prepare("INSERT INTO menu VALUES(?,?,?)");
       for (const dish of names)
@@ -95,6 +115,36 @@ export class Store {
             )
             .all(owner);
     return rows.map((row) => JSON.parse(String(row.body)));
+  }
+  outbound(): OutboundMessage[] {
+    return this.db
+      .prepare(
+        "SELECT delivery_id, actor, recipient, order_id, body, status, created FROM outbound_messages ORDER BY rowid DESC",
+      )
+      .all()
+      .map((row) => ({
+        deliveryId: String(row.delivery_id),
+        actor: String(row.actor),
+        recipient: String(row.recipient),
+        orderId: row.order_id ? String(row.order_id) : undefined,
+        body: String(row.body),
+        status: String(row.status),
+        created: String(row.created),
+      }));
+  }
+  delayNotifications(): DelayNotification[] {
+    return this.db
+      .prepare(
+        "SELECT order_id, revision, recipient, message, notified_at FROM delay_notifications ORDER BY rowid DESC",
+      )
+      .all()
+      .map((row) => ({
+        orderId: String(row.order_id),
+        revision: Number(row.revision),
+        recipient: String(row.recipient),
+        message: String(row.message),
+        notifiedAt: String(row.notified_at),
+      }));
   }
   save(order: Order) {
     const create = !order.updated;
