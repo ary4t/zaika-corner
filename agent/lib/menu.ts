@@ -11,6 +11,12 @@ export const prices = {
 };
 export const names = Object.keys(prices) as (keyof typeof prices)[];
 export const dish = z.enum(["seekh", ...names] as const);
+export const targetsPattern = new RegExp(
+  "\\b(?:" +
+    [...dish.options, "biryani"].sort((a, b) => b.length - a.length).join("|") +
+    ")\\b",
+  "g",
+);
 export const item = z.object({
   dish,
   qty: z.int().positive(),

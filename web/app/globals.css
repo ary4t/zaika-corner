@@ -542,6 +542,40 @@ textarea {
 .alert button {
   text-decoration: underline;
 }
+.mode-box {
+  display: grid;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1.5px solid var(--ink);
+  border-radius: 6px;
+  background: var(--paper);
+}
+.mode-box small {
+  font-size: 12px;
+  line-height: 1.35;
+  color: #404b68;
+}
+.mode-switch {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.mode-switch button {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  border: 1.5px solid var(--ink);
+  border-radius: 6px;
+  padding: 5px 10px;
+  font-size: 13px;
+  font-weight: 650;
+  background: white;
+  color: var(--ink);
+}
+.mode-switch button[aria-pressed="true"] {
+  background: var(--ink);
+  color: white;
+}
 @media (max-width: 950px) {
   .intro {
     grid-template-columns: 50% 50%;
@@ -723,6 +757,7 @@ textarea {
   dialog .btn,
   .counter button,
   .filters button,
+  .mode-switch button,
   nav a,
   .link {
     min-height: 44px;
