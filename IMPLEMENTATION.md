@@ -86,12 +86,35 @@ The browser is a trusted local cashier console. Bind the server to loopback. Kee
 
 **Milestone 6 complete — local cashier and kitchen dashboard.** The browser and CLI share SQLite. A fictional ₹500 pickup was confirmed in the browser, read back through the CLI and advanced to cooking in Safari. The automated checks cover draft edits, retries, approval, stale revisions and stock conflicts. The dashboard currently uses the offline parser.
 
-| Next milestone | Implementation scope | Completion check |
-| --- | --- | --- |
-| 7. Live AI extraction | Configure the Gateway locally, connect free-form dashboard messages to the eve tool and keep the offline replay available. | Run fictional Hinglish conversations through the live model. Compare saved dishes, notes, prices and clarifications with expected outcomes. Simulate an unavailable model and verify the draft survives. |
-| 8. WhatsApp and staff access | Verify incoming message signatures, bind conversations to sender IDs, preserve delivery IDs on retry and require staff authentication before exposing any staff controls outside the local console. | Replay a duplicate webhook, exercise two customers with identical names and verify a customer cannot authorize a change. Confirm one outbound reply using a test account. |
-| 9. Voice and delay updates | Transcribe sample voice notes, ask about unclear quantities and use recorded kitchen times to trigger delay updates. | Verify per-dish spice instructions, handle an unclear transcript and demonstrate one delay notification per eligible order with a test recipient. |
-| 10. Release verification | Rehearse the full Friday rush, check keyboard and screen-reader workflows, review data handling and package a clean submission. | Install from the ZIP in a fresh directory. Reconcile all eight events with persisted outcomes. Document live and simulated coverage, required environment variable names and remaining limits. |
+**Current stopping point is Milestone 6.** Milestones 7–10 are planned. Start each one after review of the previous checkpoint. Keep the offline demo runnable throughout.
+
+### Milestone 7 — Live AI extraction
+
+- [ ] Add an opt-in dashboard mode for AI Gateway. Keep the key in private server configuration and show the active mode before the cashier sends a message.
+- [ ] Reuse the eve order schema and order service for free-form Hinglish. Extract only explicit changes. Keep prices, stock, approvals and confirmation in the existing service.
+- [ ] Test a pickup for two chicken biryanis followed by four extra rotis. Read back the ₹500 draft and verify that each dish retains its own notes.
+- [ ] Test an ambiguous edit, a provider timeout and a retry. Verify that the original draft survives and the retry applies the edit once. Record live and simulated results separately.
+
+### Milestone 8 — WhatsApp and staff access
+
+- [ ] Set up a test sender. Verify webhook signatures before processing messages. Bind orders to sender IDs and use delivery IDs for retries.
+- [ ] Authenticate staff and authorize each cashier action on the server before enabling remote access.
+- [ ] Replay a duplicate delivery and check for one stock deduction. Test two senders named Sharma ji, an invalid signature and a customer attempting to approve a change.
+- [ ] With an authorized test account, verify receipt of one outbound reply and match it to the stored order.
+
+### Milestone 9 — Voice and delay updates
+
+- [ ] Transcribe fictional voice notes through the same order workflow. Ask for clarification if a quantity is unclear or transcription fails.
+- [ ] Check a sample with different spice instructions for two dishes. Verify the saved notes and confirm that missing quantities do not reserve stock.
+- [ ] Record kitchen start times and define when an order qualifies as delayed. Persist notification status across restarts.
+- [ ] Run the delay check twice with a test recipient. Verify one notification for an overdue cooking order and none for ready or cancelled orders.
+
+### Milestone 10 — Release verification
+
+- [ ] Replay all eight Friday events and reconcile the saved tickets, stock, payment flags and cashier decisions.
+- [ ] Complete keyboard and screen-reader checks for order entry, confirmation, kitchen actions and error recovery. Check focus return after closing dialogs.
+- [ ] Review stored customer data and logs. Document environment variable names, live checks, simulated checks and known limitations in the README.
+- [ ] Build a clean ZIP using the exclusions above. Extract it into a fresh directory, run `npm ci`, repeat the automated checks and both builds, then verify the dashboard against CLI ticket readback.
 
 ## Learning checkpoint
 
