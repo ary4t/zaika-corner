@@ -13,6 +13,7 @@ import {
   Sparkles,
   Lock,
   BellRing,
+  Trash2,
 } from "lucide-react";
 import Home from "../components/Home";
 import type { Order, Stock } from "../../agent/lib/store.ts";
@@ -89,10 +90,12 @@ export default function Page() {
   const sequence = useRef(0);
   const retry = useRef({ payload: "", event: "" });
   const [staffLocked, setStaffLocked] = useState(false);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   function lockDesk() {
     sequence.current++;
     setStaffToken("");
     setExtractionMode("offline");
+    setConfirmDeleteId(null);
     dialog.current?.close();
     setData(undefined);
     setInput(initial);
@@ -130,6 +133,7 @@ export default function Page() {
       setFilter("Active");
       setSearch("");
       setNotice("");
+      setConfirmDeleteId(null);
       window.scrollTo(0, 0);
     }
     navigate();
@@ -254,7 +258,10 @@ export default function Page() {
       revision: o.revision,
       command,
     });
-    if (result) setNotice(result.reply);
+    if (result) {
+      setNotice(result.reply);
+      if (command === "delete") setConfirmDeleteId(null);
+    }
   }
   const orders = data?.orders ?? [];
   const visible = orders.filter((o) => {
@@ -721,6 +728,7 @@ export default function Page() {
                           {o.owner.startsWith("demo:") &&
                             !closed.includes(o.status) && (
                               <button
+                                type="button"
                                 className="link"
                                 onClick={() =>
                                   open({
@@ -733,6 +741,35 @@ export default function Page() {
                                 {o.status === "draft" ? "Continue" : "Message"}
                               </button>
                             )}
+                          {!locked &&
+                            (confirmDeleteId === o.id ? (
+                              <>
+                                <button
+                                  type="button"
+                                  className="btn"
+                                  onClick={() => act(o, "delete")}
+                                >
+                                  Confirm delete
+                                </button>
+                                <button
+                                  type="button"
+                                  className="link"
+                                  onClick={() => setConfirmDeleteId(null)}
+                                >
+                                  Cancel
+                                </button>
+                              </>
+                            ) : (
+                              <button
+                                type="button"
+                                className="link inline-flex items-center gap-1"
+                                aria-label={`Delete ${o.id}`}
+                                onClick={() => setConfirmDeleteId(o.id)}
+                              >
+                                <Trash2 size={15} />
+                                Delete
+                              </button>
+                            ))}
                         </fieldset>
                       </article>
                     );

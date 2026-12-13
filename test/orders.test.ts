@@ -161,3 +161,50 @@ test("non-menu items reply unavailable and paid orders thank the customer", asyn
   assert.match(await staff(s, "p2", `paid ${order.id} v2`), /already recorded/i);
   await s.close();
 });
+
+test("staff delete restores confirmed stock, preserves cooked stock, and blocks locked orders", async () => {
+  const s = await fixture();
+
+  // Draft deletion leaves stock untouched
+  await customer(s, "D1", "1", "2 roti pickup");
+  const draftOrder = (await s.list("D1"))[0];
+  assert.match(await staff(s, "del-draft", `delete ${draftOrder.id} v1`), /Deleted/);
+  assert.equal((await s.list("D1")).length, 0);
+  assert.equal((await s.stock()).roti.available, 20);
+
+  // Confirmed deletion restores reserved stock; stale revision fails
+  await customer(s, "D2", "1", "1 chicken seekh pickup");
+  await customer(s, "D2", "2", "haan");
+  const confirmed = (await s.list("D2"))[0];
+  assert.equal((await s.stock())["chicken seekh"].available, 0);
+  assert.match(
+    await staff(s, "del-stale", `delete ${confirmed.id} v2`),
+    /stale/,
+  );
+  assert.match(
+    await staff(s, "del-conf", `delete ${confirmed.id} v1`),
+    /Deleted/,
+  );
+  assert.equal((await s.list("D2")).length, 0);
+  assert.equal((await s.stock())["chicken seekh"].available, 1);
+
+  // Cooking order cannot be deleted while a change proposal is pending, and deleting cooking does not restore stock
+  await customer(s, "D3", "1", "1 chicken seekh pickup");
+  await customer(s, "D3", "2", "haan");
+  const cooking = (await s.list("D3"))[0];
+  await staff(s, "cook-1", `cooking ${cooking.id} v1`);
+  await customer(s, "D3", "3", "cancel order");
+  const proposal = (await s.list("D3"))[0];
+  assert.match(
+    await staff(s, "del-locked", `delete ${cooking.id} v2`),
+    /Change pending/,
+  );
+  await staff(s, "del-prop", `delete ${proposal.id} v1`);
+  assert.match(
+    await staff(s, "del-cook", `delete ${cooking.id} v2`),
+    /Deleted/,
+  );
+  assert.equal((await s.list("D3")).length, 0);
+  assert.equal((await s.stock())["chicken seekh"].available, 0);
+  await s.close();
+});

@@ -777,4 +777,18 @@ test("dashboard can add a new dish to the menu and customers can order and edit 
   assert.match(confirmed.body.reply, /confirmed/);
   assert.equal(confirmed.body.stock["paneer tikka"].available, 6);
   assert.equal(confirmed.body.stock.roti.available, 19);
+
+  // Deleting the confirmed order via deskPost removes it and restores reserved stock
+  const placed = confirmed.body.orders[0];
+  const deleted = await post({
+    type: "staff",
+    command: "delete",
+    id: placed.id,
+    revision: placed.revision,
+  });
+  assert.equal(deleted.status, 200);
+  assert.match(deleted.body.reply, /Deleted/);
+  assert.equal(deleted.body.orders.length, 0);
+  assert.equal(deleted.body.stock["paneer tikka"].available, 8);
+  assert.equal(deleted.body.stock.roti.available, 20);
 });

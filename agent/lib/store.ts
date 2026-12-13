@@ -151,6 +151,7 @@ class SqliteTx implements StoreTx {
 
   async deleteOrder(id: string): Promise<void> {
     this.db.prepare("DELETE FROM orders WHERE id=?").run(id);
+    this.db.prepare("DELETE FROM delay_notifications WHERE order_id=?").run(id);
   }
 
   async addDish(
@@ -503,6 +504,7 @@ class PostgresTx implements StoreTx {
 
   async deleteOrder(id: string): Promise<void> {
     await this.sql`DELETE FROM public.orders WHERE id = ${id}`;
+    await this.sql`DELETE FROM public.delay_notifications WHERE order_id = ${id}`;
   }
 
   async addDish(

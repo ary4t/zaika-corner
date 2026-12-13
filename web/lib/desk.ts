@@ -61,6 +61,7 @@ export const action = z.discriminatedUnion("type", [
       "paid",
       "approve",
       "reject",
+      "delete",
     ]),
     id: z.string().regex(/^ZK-[A-F0-9]+$/),
     revision: z.int().positive(),

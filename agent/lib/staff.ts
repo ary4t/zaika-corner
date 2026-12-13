@@ -100,6 +100,19 @@ export async function staff(
     const o = orders.find((row) => row.id === id);
     if (!o || revision !== "v" + o.revision)
       return "Missing or stale reference. Refresh tickets.";
+    if (action === "delete") {
+      if (orders.some((row) => row.change?.target === o.id))
+        return "Change pending. Review before deleting.";
+      if (o.status === "confirmed" && !o.change) {
+        for (const line of o.lines ?? []) {
+          if (currentStock[line.dish]) {
+            await tx.deductStock(line.dish, -line.qty);
+          }
+        }
+      }
+      await tx.deleteOrder(o.id);
+      return `Deleted ${o.id} v${o.revision}.`;
+    }
     if (o.change) {
       if (action === "reject") {
         const target = orders.find((row) => row.id === o.change?.target);
