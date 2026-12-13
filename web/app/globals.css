@@ -377,6 +377,16 @@ h2 {
 h3 {
   font-size: 30px;
 }
+.phone-number {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-stretch: normal;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.015em;
+  font-size: 25px;
+  line-height: 1.1;
+}
 .steps p {
   margin-top: 12px;
   color: #404b68;

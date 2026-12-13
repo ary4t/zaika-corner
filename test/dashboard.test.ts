@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { GET, POST } from "../web/app/api/desk/route.ts";
 import { openDemo, type Order, type Stock } from "../agent/lib/store.ts";
+import { formatContactDisplay, rawContact } from "../web/lib/contact.ts";
 
 test("local dashboard shares the CLI ledger and rejects stale writes", async (t) => {
   const cwd = process.cwd();
@@ -143,4 +144,43 @@ test("local dashboard shares the CLI ledger and rejects stale writes", async (t)
     { dish: "veg biryani", qty: 1, note: "no spice" },
     { dish: "galouti", qty: 1 },
   ]);
+});
+
+test("formatContactDisplay formats Indian mobile numbers without 91 prefix", () => {
+  assert.deepEqual(formatContactDisplay("wa:918988270265"), {
+    label: "89882 70265",
+    raw: "918988270265",
+    isPhone: true,
+  });
+  assert.deepEqual(formatContactDisplay("wa:916239250503"), {
+    label: "62392 50503",
+    raw: "916239250503",
+    isPhone: true,
+  });
+  assert.deepEqual(formatContactDisplay("demo:+91 98765-43210"), {
+    label: "98765 43210",
+    raw: "+91 98765-43210",
+    isPhone: true,
+  });
+  assert.deepEqual(formatContactDisplay("demo:09876543210"), {
+    label: "98765 43210",
+    raw: "09876543210",
+    isPhone: true,
+  });
+  assert.deepEqual(formatContactDisplay("demo:9123456789"), {
+    label: "91234 56789",
+    raw: "9123456789",
+    isPhone: true,
+  });
+  assert.deepEqual(formatContactDisplay("wa:14155550199"), {
+    label: "+14155550199",
+    raw: "14155550199",
+    isPhone: true,
+  });
+  assert.deepEqual(formatContactDisplay("demo:Sharma-1"), {
+    label: "Sharma-1",
+    raw: "Sharma-1",
+    isPhone: false,
+  });
+  assert.equal(rawContact("demo:Sharma-1"), "Sharma-1");
 });

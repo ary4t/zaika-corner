@@ -14,9 +14,11 @@ import {
   Lock,
   BellRing,
   Trash2,
+  Phone,
 } from "lucide-react";
 import Home from "../components/Home";
 import type { Order, Stock } from "../../agent/lib/store.ts";
+import { formatContactDisplay, rawContact } from "../lib/contact.ts";
 
 const sections = {
   home: "Overview",
@@ -45,9 +47,6 @@ type Input = { contact: string; channel: string; text: string };
 const initial = { contact: "", channel: "WhatsApp", text: "" };
 function amount(paise: number) {
   return "₹" + (paise / 100).toLocaleString("en-IN");
-}
-function name(o: Order) {
-  return o.owner.replace(/^(demo|eve|wa):/, "");
 }
 function timestamp(iso: string) {
   return new Date(iso).toLocaleTimeString("en-IN", {
@@ -271,7 +270,14 @@ export default function Page() {
     if (filter === "Completed" && !closed.includes(o.status)) return false;
     if (filter !== "Active" && filter !== "Completed" && label(o) !== filter)
       return false;
-    return [name(o), o.id, o.address, ...(o.lines ?? []).map((l) => l.dish)]
+    const contactInfo = formatContactDisplay(o.owner);
+    return [
+      contactInfo.raw,
+      contactInfo.label,
+      o.id,
+      o.address,
+      ...(o.lines ?? []).map((l) => l.dish),
+    ]
       .join(" ")
       .toLowerCase()
       .includes(search.trim().toLowerCase());
@@ -606,6 +612,7 @@ export default function Page() {
                     const locked = orders.some(
                       (p) => p.change?.target === o.id,
                     );
+                    const contactInfo = formatContactDisplay(o.owner);
                     return (
                       <article className="card" key={o.id}>
                         <div className="flex justify-between gap-2 items-center">
@@ -629,7 +636,16 @@ export default function Page() {
                             {o.id} · v{o.revision}
                           </small>
                         </div>
-                        <h2>{name(o)}</h2>
+                        <h2>
+                          {contactInfo.isPhone ? (
+                            <span className="phone-number">
+                              <Phone size={18} aria-hidden="true" />
+                              {contactInfo.label}
+                            </span>
+                          ) : (
+                            contactInfo.label
+                          )}
+                        </h2>
                         <small>
                           {o.channel} · {o.mode ?? "Details pending"} {o.time} ·
                           Updated {timestamp(o.updated)}
@@ -732,7 +748,7 @@ export default function Page() {
                                 className="link"
                                 onClick={() =>
                                   open({
-                                    contact: name(o),
+                                    contact: rawContact(o.owner),
                                     channel: o.channel,
                                     text: o.change ? "status" : "",
                                   })
