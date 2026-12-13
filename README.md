@@ -11,6 +11,8 @@ The demo uses fictional contacts, prices, messages and a supplied voice-note tra
   *(Note: Live replies from Meta's Cloud API test number require an active HTTPS webhook tunnel and the sender's phone number added to the Meta app's test recipient list, or `ZAIKA_WHATSAPP_*` configured in your own `.env.local`. Otherwise, use the instant local dashboard or Friday replay below with zero credentials.)*
 - **Local dashboard (no setup/keys needed):** `npm ci && npm run demo:reset && npm run web` → open [http://127.0.0.1:3000](http://127.0.0.1:3000) to simulate WhatsApp, Phone, and Transcript orders, manage Kitchen tickets, add dishes or update portions on **Stock**, and test **Mark paid**.
 - **8-event Friday rush replay (in memory):** `npm run replay`
+- **GitHub Repository:** [ary4t/zaika-corner](https://github.com/ary4t/zaika-corner)
+- **Contributors:** [Arya (`ary4t`)](https://github.com/ary4t) · [Khushvinder Thakur (`thakursanju`)](https://github.com/thakursanju)
 
 ## Open the cashier dashboard
 
@@ -122,9 +124,65 @@ Use `remove roti` to remove the entire line or `replace all 1 veg biryani 2 roti
 | Command | Check |
 | --- | --- |
 | `npm run check` | TypeScript contracts across the agent, scripts, tests and evals. |
-| `npm test` | Ownership, retries, last-plate race, rollback, stock changes, AI mode, webhooks, staff auth, voice notes, delays, and a11y checks. |
+| `npm test` | Ownership, retries, last-plate race, rollback, stock changes, dynamic menu, AI mode, webhooks, staff auth, voice notes, delays, and a11y checks. |
 | `npm run eval` | Start a temporary local eve server and test draft edits, pickup, status and sell-out with the scripted model in a separate disposable database. |
 | `npx eve build` | Compile the agent into local build output. |
+
+## Project structure
+
+```text
+zaika-corner/
+├── agent/
+│   ├── agent.ts                  # eve agent config (Groq live model or offline mockModel)
+│   ├── instructions.md           # Hinglish/English extraction & reply guardrails
+│   ├── tools/
+│   │   └── order.ts              # Zod-validated eve tool reading session & turn IDs
+│   └── lib/
+│       ├── auth.ts               # Staff token & signed HttpOnly cookie verification
+│       ├── delays.ts             # Overdue cooking detection & single-shot alert persistence
+│       ├── edits.ts              # Draft edits (add, remove, set, note, replace, clarify)
+│       ├── env.ts                # Private server-side .env.local / process.env loader
+│       ├── extract.ts            # Groq structured extraction against live SQLite menu
+│       ├── menu.ts               # Seeded prices, Hinglish parser & out-of-menu item guard
+│       ├── orders.ts             # Quotes, ownership, atomic confirmation & change proposals
+│       ├── staff.ts              # Queue formatting, cooking/ready/paid/approval & menu creation
+│       ├── store.ts              # SQLite store (orders, menu, receipts, outbound, delays)
+│       ├── voice.ts              # Whisper audio transcription & voice-note order workflow
+│       └── whatsapp.ts           # Meta webhook signature check, audio download & reply dispatch
+├── web/
+│   ├── app/
+│   │   ├── page.tsx              # Overview, Order desk, Kitchen & Stock/Add-menu console
+│   │   ├── layout.tsx            # Document metadata & local fonts
+│   │   ├── globals.css           # Design tokens, responsive & reduced-motion styles
+│   │   └── api/
+│   │       ├── desk/route.ts     # GET/POST /api/desk (orders, stock, menu, voice, delays)
+│   │       ├── staff/session/route.ts # POST/DELETE /api/staff/session cookie login
+│   │       └── whatsapp/route.ts # GET/POST /api/whatsapp Meta Cloud webhook
+│   ├── components/
+│   │   ├── Home.tsx              # Illustrated sample order carousel
+│   │   └── Scene.tsx             # Decorative Lucknow skyline & chef vector art
+│   └── lib/
+│       ├── desk.ts               # Desk API handler & Zod validation
+│       └── whatsapp.ts           # Webhook HTTP adapter
+├── scripts/
+│   ├── desk.ts                   # CLI (chat, phone, voice, staff, tickets, reset)
+│   └── replay.ts                 # 8-event Friday-night rush replay & assertions
+├── evals/
+│   ├── evals.config.ts           # Isolated eval database setup (ZAIKA_EVAL=1)
+│   ├── pickup.eval.ts            # Pickup, payment & sell-out eve eval
+│   └── edits.eval.ts             # Hinglish draft edit sequence eve eval
+├── test/
+│   ├── ai.test.ts                # Groq extraction, timeout & retry tests
+│   ├── dashboard.test.ts         # Shared SQLite & stale write tests
+│   ├── edits.test.ts             # Draft editing & clarification tests
+│   ├── milestones.test.ts        # Webhooks, staff auth, voice, delays, dynamic menu & a11y
+│   ├── orders.test.ts            # Ownership, retries, rollbacks, out-of-menu & paid tests
+│   └── race.ts                   # Concurrent SQLite worker for last-plate race test
+├── .env.example                  # Template of optional environment variable names
+├── IMPLEMENTATION.md             # Architecture standards & Milestone 1–10 roadmap
+├── package.json                  # Scripts & locked dependencies
+└── tsconfig.json                 # TypeScript config
+```
 
 ## Environment variables & external modes
 
@@ -146,11 +204,11 @@ Keep all secrets in a private `.env.local` on the server. Without these variable
 
 Use fictional data. The local SQLite file holds contact identifiers, delivery addresses, order notes, payment flags, request receipts, outbound replies and delay records. The dashboard omits outbound logs and alert bodies. The CLI prints order details. Keep database files, terminal output and webhook URLs containing verification tokens private. Use `npm run demo:reset` only on disposable data to clear the demo tables and reseed the menu.
 
-Kitchen → Check delays records an alert once per overdue cooking ticket, even after a restart. It does not send a customer message. The Transcript channel accepts typed text. The desk API also accepts audio via `audioBase64` for server-side transcription. WhatsApp currently handles text messages.
+Kitchen → Check delays records an alert once per overdue cooking ticket, even after a restart. It does not send a customer message. The Transcript channel accepts typed text. The desk API also accepts audio via `audioBase64` for server-side transcription. WhatsApp handles text messages, audio voice notes (when `ZAIKA_WHATSAPP_TOKEN` + `GROQ_API_KEY` are set), out-of-menu rejection, and automatic thank-you replies when marked paid.
 
 ### Simulated vs. live checks
 
-- **Simulated checks:** `npm test` (22 tests), `npm run replay`, `npm run check`, and `npm run web:build` verify the order service, AI extraction (`MockLanguageModelV4`), webhook signatures & delivery deduplication, staff token auth, voice-note transcription/missing-quantity guards, delay persistence across restarts, and dashboard accessibility markup locally without live credentials.
+- **Simulated checks:** `npm test` (26 tests), `npm run replay`, `npm run check`, and `npm run web:build` verify the order service, AI extraction (`MockLanguageModelV4`), webhook signatures & delivery deduplication, staff token auth, voice-note transcription/missing-quantity guards, delay persistence across restarts, dynamic menu creation, out-of-menu rejection, paid thank-you replies, and dashboard accessibility markup locally without live credentials.
 - **Live checks & known limitations:** Groq text extraction, Groq audio transcription, and WhatsApp Cloud delivery require external credentials. Use the Meta test business number and registered test recipients for the no-payment WhatsApp demo. The `eve` CLI (`npm run eval`, `npm run offline`, `npm run dev`, `npx eve build`) requires Node.js `>=24`.
 
 Node 24.12 may print an experimental SQLite warning.
