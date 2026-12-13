@@ -8,7 +8,7 @@ import {
   aiStatus,
   ExtractionError,
   extractOrder,
-  resolveGatewayKey,
+  resolveGroqKey,
 } from "../agent/lib/extract.ts";
 import { customer } from "../agent/lib/orders.ts";
 import { openDemo, Store, type Order, type Stock } from "../agent/lib/store.ts";
@@ -37,19 +37,19 @@ function jsonResult(payload: object) {
   };
 }
 
-test("server reads AI Gateway key privately without exposing it", (t) => {
+test("server reads Groq key privately without exposing it", (t) => {
   const dir = mkdtempSync(join(tmpdir(), "zaika-env-"));
-  const previous = process.env.AI_GATEWAY_API_KEY;
-  delete process.env.AI_GATEWAY_API_KEY;
+  const previous = process.env.GROQ_API_KEY;
+  delete process.env.GROQ_API_KEY;
   t.after(() => {
-    if (previous === undefined) delete process.env.AI_GATEWAY_API_KEY;
-    else process.env.AI_GATEWAY_API_KEY = previous;
+    if (previous === undefined) delete process.env.GROQ_API_KEY;
+    else process.env.GROQ_API_KEY = previous;
     rmSync(dir, { recursive: true, force: true });
   });
 
   assert.equal(aiStatus(dir).configured, false);
-  writeFileSync(join(dir, ".env.local"), 'AI_GATEWAY_API_KEY="secret-test-key"\n');
-  assert.equal(resolveGatewayKey(dir), "secret-test-key");
+  writeFileSync(join(dir, ".env.local"), 'GROQ_API_KEY="secret-test-key"\n');
+  assert.equal(resolveGroqKey(dir), "secret-test-key");
   const status = aiStatus(dir);
   assert.equal(status.configured, true);
   assert.equal(JSON.stringify(status).includes("secret-test-key"), false);
@@ -169,7 +169,7 @@ test("desk API supports opt-in AI mode, preserves draft on timeout, and retries 
   const headers = { host, origin, "content-type": "application/json" };
 
   const unconfigured = deskGet(new Request(url, { headers }), {
-    ai: () => ({ configured: false, model: "openai/gpt-5-mini" }),
+    ai: () => ({ configured: false, model: "openai/gpt-oss-20b" }),
   });
   assert.equal(unconfigured.status, 200);
   const initialJson = (await unconfigured.json()) as {
@@ -190,7 +190,7 @@ test("desk API supports opt-in AI mode, preserves draft on timeout, and retries 
         text: "2 chicken biryani pickup 8:45 pm",
       }),
     }),
-    { ai: () => ({ configured: false, model: "openai/gpt-5-mini" }) },
+    { ai: () => ({ configured: false, model: "openai/gpt-oss-20b" }) },
   );
   assert.equal(rejected.status, 400);
   assert.equal(db.list().length, 0);
@@ -198,7 +198,7 @@ test("desk API supports opt-in AI mode, preserves draft on timeout, and retries 
   let extractCalls = 0;
   let shouldTimeout = false;
   const deps = {
-    ai: () => ({ configured: true, model: "openai/gpt-5-mini" }),
+    ai: () => ({ configured: true, model: "openai/gpt-oss-20b" }),
     extract: async ({ text }: { text: string }) => {
       extractCalls++;
       if (shouldTimeout) {

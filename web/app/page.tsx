@@ -86,7 +86,7 @@ export default function Page() {
   const [search, setSearch] = useState("");
   const [input, setInput] = useState(initial);
   const [extractionMode, setExtractionMode] =
-    useState<ExtractionMode>("offline");
+    useState<ExtractionMode>("ai");
   const [staffToken, setStaffToken] = useState("");
   const [conversation, setConversation] = useState<string[]>([]);
   const dialog = useRef<HTMLDialogElement>(null);
@@ -739,7 +739,7 @@ export default function Page() {
             <div className="flex flex-wrap items-center justify-between gap-2">
               <span className={"tag " + (activeMode === "ai" ? "confirmed" : "")}>
                 {activeMode === "ai"
-                  ? `Active: AI Gateway · ${data?.ai?.model ?? "openai/gpt-5-mini"}`
+                  ? `Active: Groq · ${data?.ai?.model ?? "openai/gpt-oss-20b"}`
                   : "Active: Offline parser"}
               </span>
               <div className="mode-switch">
@@ -758,16 +758,16 @@ export default function Page() {
                   onClick={() => setExtractionMode("ai")}
                 >
                   <Sparkles size={14} />
-                  AI Gateway
+                  Groq
                 </button>
               </div>
             </div>
             <small>
               {aiConfigured
                 ? activeMode === "ai"
-                  ? "Free-form Hinglish via AI Gateway. Prices, stock and confirmation stay in the order service."
-                  : "Deterministic parser active. Switch to AI Gateway for free-form Hinglish extraction."
-                : "Offline parser active. Set AI_GATEWAY_API_KEY in .env.local on the server to enable AI Gateway."}
+                  ? "Free-form Hinglish via Groq. Prices, stock and confirmation stay in the order service."
+                  : "Deterministic parser active. Switch to Groq for free-form Hinglish extraction."
+                : "Offline parser active. Set GROQ_API_KEY in .env.local on the server to enable Groq."}
             </small>
           </div>
           {notice && <p role="alert">{notice}</p>}

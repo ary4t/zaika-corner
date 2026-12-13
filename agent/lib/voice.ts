@@ -1,16 +1,16 @@
+import { createGroq } from "@ai-sdk/groq";
 import {
-  createGateway,
   transcribe,
   type LanguageModel,
   type TranscriptionModel,
 } from "ai";
 import { readServerEnv } from "./env.ts";
-import { extractOrder } from "./extract.ts";
+import { extractOrder, resolveGroqKey } from "./extract.ts";
 import type { Message } from "./menu.ts";
 import { customer } from "./orders.ts";
 import type { Store } from "./store.ts";
 
-const DEFAULT_TRANSCRIPTION_MODEL = "openai/whisper-1";
+const DEFAULT_TRANSCRIPTION_MODEL = "whisper-large-v3-turbo";
 const UNCLEAR_VOICE =
   "Voice note samajh nahi aaya. Please items aur quantity text mein bhejiye.";
 
@@ -21,9 +21,9 @@ export type Transcriber = (input: {
 
 export function voiceStatus(root = process.cwd()) {
   return {
-    configured: Boolean(readServerEnv("AI_GATEWAY_API_KEY", root)),
+    configured: Boolean(resolveGroqKey(root)),
     model:
-      process.env.ZAIKA_TRANSCRIPTION_MODEL?.trim() ||
+      readServerEnv("ZAIKA_TRANSCRIPTION_MODEL", root) ||
       DEFAULT_TRANSCRIPTION_MODEL,
   };
 }
@@ -41,15 +41,11 @@ export async function transcribeVoiceNote({
 }): Promise<string> {
   let model = transcriptionModel;
   if (!model) {
-    const apiKey = readServerEnv("AI_GATEWAY_API_KEY", root);
+    const apiKey = resolveGroqKey(root);
     if (!apiKey) {
-      throw new Error("AI_GATEWAY_API_KEY is not configured for voice notes.");
+      throw new Error("GROQ_API_KEY is not configured for voice notes.");
     }
-    const modelId = (process.env.ZAIKA_TRANSCRIPTION_MODEL?.trim() ||
-      DEFAULT_TRANSCRIPTION_MODEL) as Parameters<
-      ReturnType<typeof createGateway>["transcriptionModel"]
-    >[0];
-    model = createGateway({ apiKey }).transcriptionModel(modelId);
+    model = createGroq({ apiKey }).transcription(voiceStatus(root).model);
   }
   const result = await transcribe({
     model,

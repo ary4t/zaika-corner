@@ -10,7 +10,7 @@ Use Node.js 24.12.0 and npm from the project root. Run `npm ci` to install the l
 
 Run `npm run web` and open [Zaika Corner](http://127.0.0.1:3000). Choose **Try this order**, review the sample message, press **Send** and confirm the quote. Open **Kitchen** to start cooking. **Order desk** shows drafts and accepted tickets. **Stock** changes the available portions used by the next order check.
 
-The dashboard is a local staff console built with Next.js, React and Tailwind. Anyone with access to it can perform cashier actions. It shares the CLI database, defaults to the offline order parser, and refreshes every four seconds. When `AI_GATEWAY_API_KEY` is configured in `.env.local` on the server (with optional `ZAIKA_AI_MODEL`, defaulting to `openai/gpt-5-mini`), the cashier can opt into **AI Gateway** mode inside the Order desk dialog; the active mode is shown before sending. For a production-mode local preview, run `npm run web:build` followed by `npm run web:start` with the development server stopped.
+The dashboard is a local staff console built with Next.js, React and Tailwind. It shares the CLI database and refreshes every four seconds. Configure a key from a Groq Free organization as `GROQ_API_KEY` in the private root `.env.local` to enable **Groq** mode in the Order desk dialog. The active mode appears before sending, and the cashier can select **Offline parser** at any time. For a production-mode local preview, run `npm run web:build` followed by `npm run web:start` with the development server stopped.
 
 ## Run the Friday rush
 
@@ -34,7 +34,7 @@ npm run offline
 
 Send `menu`, then try the first conversation below. In another terminal run `npm run tickets` to read the saved queue. Each eve session represents one sample contact.
 
-For free-form model extraction, set **AI_GATEWAY_API_KEY** in a private `.env.local` and run `npm run dev` instead of the offline command. This uses Vercel AI Gateway and may incur model charges. The automated demo uses a fixture model. Live model quality remains unverified.
+For free-form model extraction, set **GROQ_API_KEY** in a private `.env.local` and run `npm run dev`. Use a Groq Free organization for the no-payment demo. The automated demo uses a fixture model. Live Groq model quality remains unverified.
 
 ### Pickup and payment
 
@@ -124,9 +124,9 @@ Keep all secrets in a private `.env.local` on the server. Without these variable
 
 | Variable | Purpose |
 | --- | --- |
-| `AI_GATEWAY_API_KEY` | Enables live AI Gateway extraction (`openai/gpt-5-mini` default) and Whisper audio transcription. |
-| `ZAIKA_AI_MODEL` | Optional language model override for AI Gateway extraction. |
-| `ZAIKA_TRANSCRIPTION_MODEL` | Optional transcription model override (default `openai/whisper-1`). |
+| `GROQ_API_KEY` | Enables Groq text extraction and Whisper audio transcription. |
+| `ZAIKA_AI_MODEL` | Optional Groq language model override (default `openai/gpt-oss-20b`). |
+| `ZAIKA_TRANSCRIPTION_MODEL` | Optional Groq transcription model override (default `whisper-large-v3-turbo`). |
 | `ZAIKA_STAFF_TOKEN` | Requires staff authentication (`HttpOnly` cookie via `/api/staff/session` or Bearer token) for `staff`, `stock`, and `delays` actions. |
 | `ZAIKA_ALLOW_REMOTE` | Set to `1` only when exposing the console beyond loopback (requires `ZAIKA_STAFF_TOKEN`). |
 | `ZAIKA_WHATSAPP_APP_SECRET` | Verifies `X-Hub-Signature-256` HMAC signatures on `POST /api/whatsapp`. |
@@ -137,6 +137,6 @@ Keep all secrets in a private `.env.local` on the server. Without these variable
 ### Simulated vs. live checks
 
 - **Simulated checks:** `npm test` (21 tests), `npm run replay`, `npm run check`, and `npm run web:build` verify the order service, AI extraction (`MockLanguageModelV4`), webhook signatures & delivery deduplication, staff token auth, voice-note transcription/missing-quantity guards, delay persistence across restarts, and dashboard markup/a11y rules locally without live credentials.
-- **Live checks & known limitations:** Live AI Gateway extraction (`AI_GATEWAY_API_KEY`), live WhatsApp Cloud outbound delivery (`ZAIKA_WHATSAPP_TOKEN`), and live audio transcription require external credentials and were not exercised against external APIs in the offline test run. The `eve` CLI (`npm run eval`, `npm run offline`, `npm run dev`, `npx eve build`) requires Node.js `>=24`.
+- **Live checks & known limitations:** Groq text extraction, Groq audio transcription, and WhatsApp Cloud delivery require external credentials. Use the Meta test business number and registered test recipients for the no-payment WhatsApp demo. The `eve` CLI (`npm run eval`, `npm run offline`, `npm run dev`, `npx eve build`) requires Node.js `>=24`.
 
-Node 24.12 may print an experimental SQLite warning. The agent supplies a context window so offline builds can proceed when eve cannot fetch the Gateway catalog.
+Node 24.12 may print an experimental SQLite warning.

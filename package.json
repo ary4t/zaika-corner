@@ -21,6 +21,7 @@
     "offline": "ZAIKA_OFFLINE=1 eve dev"
   },
   "dependencies": {
+    "@ai-sdk/groq": "4.0.95",
     "@fontsource-variable/archivo": "^5.3.1",
     "@fontsource/ibm-plex-mono": "^5.3.2",
     "@tailwindcss/postcss": "^4.3.5",

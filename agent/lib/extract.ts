@@ -1,11 +1,12 @@
 import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { createGateway, generateText, Output, type LanguageModel } from "ai";
+import { createGroq } from "@ai-sdk/groq";
+import { generateText, Output, type LanguageModel } from "ai";
 import { readServerEnv } from "./env.ts";
 import { describe, message, names, type Message } from "./menu.ts";
 import type { Order } from "./store.ts";
 
-const DEFAULT_MODEL = "openai/gpt-5-mini";
+const DEFAULT_MODEL = "openai/gpt-oss-20b";
 const DEFAULT_TIMEOUT_MS = 12_000;
 const FALLBACK_INSTRUCTIONS =
   "Extract only explicitly requested items, quantities, fulfilment details, per-dish notes, and draft edit operations. Never invent prices, stock, availability, or confirmation.";
@@ -23,18 +24,18 @@ export class ExtractionError extends Error {
   }
 }
 
-export function resolveGatewayKey(root = process.cwd()): string | undefined {
-  return readServerEnv("AI_GATEWAY_API_KEY", root);
+export function resolveGroqKey(root = process.cwd()): string | undefined {
+  return readServerEnv("GROQ_API_KEY", root);
 }
 
-export function aiModel(): string {
-  return process.env.ZAIKA_AI_MODEL?.trim() || DEFAULT_MODEL;
+export function aiModel(root = process.cwd()): string {
+  return readServerEnv("ZAIKA_AI_MODEL", root) || DEFAULT_MODEL;
 }
 
 export function aiStatus(root = process.cwd()) {
   return {
-    configured: Boolean(resolveGatewayKey(root)),
-    model: aiModel(),
+    configured: Boolean(resolveGroqKey(root)),
+    model: aiModel(root),
   };
 }
 
@@ -132,14 +133,14 @@ export async function extractOrder({
 
   let languageModel = model;
   if (!languageModel) {
-    const apiKey = resolveGatewayKey(root);
+    const apiKey = resolveGroqKey(root);
     if (!apiKey) {
       throw new ExtractionError(
         "unconfigured",
-        "AI Gateway key is not configured on the server.",
+        "Groq API key is not configured on the server.",
       );
     }
-    languageModel = createGateway({ apiKey })(aiModel());
+    languageModel = createGroq({ apiKey })(aiModel(root));
   }
 
   const instructions = loadInstructions(root);
@@ -164,6 +165,7 @@ export async function extractOrder({
       system,
       prompt,
       output: Output.object({ schema: message }),
+      providerOptions: { groq: { strictJsonSchema: false } },
       timeout: timeoutMs,
       maxRetries: 0,
     });
