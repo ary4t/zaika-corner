@@ -3,7 +3,13 @@ import { resolve } from "node:path";
 import { createGroq } from "@ai-sdk/groq";
 import { generateText, Output, type LanguageModel } from "ai";
 import { readServerEnv } from "./env.ts";
-import { describe, message, names, type Message } from "./menu.ts";
+import {
+  describe,
+  message,
+  messageSchemaForMenu,
+  names,
+  type Message,
+} from "./menu.ts";
 import type { Order } from "./store.ts";
 
 const DEFAULT_MODEL = "openai/gpt-oss-20b";
@@ -116,6 +122,7 @@ export type ExtractOptions = {
   text: string;
   pending?: Order;
   active?: Order;
+  menuNames?: string[];
   root?: string;
   model?: LanguageModel;
   timeoutMs?: number;
@@ -125,6 +132,7 @@ export async function extractOrder({
   text,
   pending,
   active,
+  menuNames = names,
   root = process.cwd(),
   model,
   timeoutMs = DEFAULT_TIMEOUT_MS,
@@ -143,11 +151,12 @@ export async function extractOrder({
     languageModel = createGroq({ apiKey })(aiModel(root));
   }
 
+  const activeMenu = menuNames.length ? menuNames : names;
   const instructions = loadInstructions(root);
   const system = [
     instructions,
     "",
-    `Menu dishes: ${names.join(", ")}. Use "seekh" only when chicken/mutton is omitted.`,
+    `Menu dishes: ${activeMenu.join(", ")}. Use "seekh" only when chicken/mutton is omitted.`,
     "Return a JSON object matching the schema with ONLY explicitly stated fields from the latest customer message.",
     "For confirmations (haan, yes, confirm), status checks, menu requests, or messages with no explicit order/edit fields, return {}.",
     "When an open draft exists and the customer adds items, set edit.action=\"add\" and put ONLY the newly added items in lines.",
@@ -164,7 +173,7 @@ export async function extractOrder({
       model: languageModel,
       system,
       prompt,
-      output: Output.object({ schema: message }),
+      output: Output.object({ schema: messageSchemaForMenu(activeMenu) }),
       providerOptions: { groq: { strictJsonSchema: false } },
       timeout: timeoutMs,
       maxRetries: 0,

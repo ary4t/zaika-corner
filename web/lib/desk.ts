@@ -16,15 +16,19 @@ import {
   ExtractionError,
   extractOrder,
 } from "../../agent/lib/extract.ts";
-import { names, type Message } from "../../agent/lib/menu.ts";
+import { type Message } from "../../agent/lib/menu.ts";
 import { customer } from "../../agent/lib/orders.ts";
-import { staff } from "../../agent/lib/staff.ts";
+import { addMenuItem, staff } from "../../agent/lib/staff.ts";
 import { openDemo } from "../../agent/lib/store.ts";
 import {
   processVoiceOrder,
   voiceStatus,
   type Transcriber,
 } from "../../agent/lib/voice.ts";
+import {
+  notifyOrderPaid,
+  type OutboundSender,
+} from "../../agent/lib/whatsapp.ts";
 
 const event = z.uuid();
 const activeStatuses = ["confirmed", "cooking", "ready"];
@@ -64,9 +68,16 @@ export const action = z.discriminatedUnion("type", [
   z.object({
     type: z.literal("stock"),
     event,
-    dish: z.enum(names),
+    dish: z.string().trim().toLowerCase().min(1).max(60),
     available: z.int().nonnegative(),
     expected: z.int().nonnegative(),
+  }),
+  z.object({
+    type: z.literal("menu"),
+    event,
+    dish: z.string().trim().min(2).max(50),
+    price: z.number().positive().max(100000),
+    available: z.int().nonnegative().max(100000),
   }),
   z.object({
     type: z.literal("delays"),
@@ -81,6 +92,7 @@ export type DeskDeps = {
   ai?: () => { configured: boolean; model: string };
   transcriber?: Transcriber;
   sendDelayNotice?: DelaySender;
+  sendOutbound?: OutboundSender;
 };
 
 export function projectRoot() {
@@ -142,7 +154,7 @@ export function deskGet(req: Request, deps?: DeskDeps): Response {
   if (denied) return denied;
   const store = openDemo(root);
   try {
-    if (!store.stock().roti)
+    if (!Object.keys(store.stock()).length)
       return Response.json(
         {
           error:
@@ -174,7 +186,7 @@ export async function deskPost(
   const input = parsed.data;
   const store = openDemo(root);
   try {
-    if (!store.stock().roti)
+    if (!Object.keys(store.stock()).length)
       return Response.json(
         {
           error:
@@ -200,6 +212,7 @@ export async function deskPost(
               text: input.text,
               pending,
               active,
+              menuNames: Object.keys(store.stock()),
               root,
             });
           } catch (error) {
@@ -264,6 +277,15 @@ export async function deskPost(
         input.event,
         [input.command, input.id, "v" + input.revision].join(" "),
       );
+      if (input.command === "paid" && reply.includes("Thank you for ordering")) {
+        const paidOrder = store.list().find((o) => o.id === input.id);
+        if (paidOrder) {
+          await notifyOrderPaid(store, paidOrder, {
+            root,
+            sendOutbound: deps?.sendOutbound,
+          });
+        }
+      }
     } else if (input.type === "stock") {
       reply = staff(
         store,
@@ -271,6 +293,12 @@ export async function deskPost(
         "stock " + input.dish + " " + input.available,
         input.expected,
       );
+    } else if (input.type === "menu") {
+      reply = addMenuItem(store, input.event, {
+        dish: input.dish,
+        pricePaise: Math.round(input.price * 100),
+        available: input.available,
+      });
     } else if (input.type === "delays") {
       const result = await checkDelays(store, {
         thresholdMinutes: input.thresholdMinutes ?? delayThresholdMinutes(root),

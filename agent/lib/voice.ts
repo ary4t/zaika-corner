@@ -114,6 +114,7 @@ export async function processVoiceOrder(
       text: resolvedTranscript,
       pending,
       active,
+      menuNames: Object.keys(store.stock()),
       root,
       model: languageModel,
     });

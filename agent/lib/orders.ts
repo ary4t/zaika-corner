@@ -2,10 +2,10 @@ import { revise } from "./edits.ts";
 import { ZodError } from "zod";
 import { randomUUID } from "node:crypto";
 import {
+  buildTargetsPattern,
   describe,
+  findUnavailableItems,
   parse,
-  names,
-  targetsPattern,
   type Details,
   type Message,
   type Line,
@@ -60,24 +60,30 @@ function check(o: Order, stock: Stock, original?: Order) {
     )
       return "Full delivery address bhejiye (Address: house, area).";
   }
+  const menuNames = Object.keys(stock);
+  for (const l of o.lines ?? []) {
+    if (l.dish !== "seekh" && !stock[l.dish]) {
+      return `${l.dish} is not available on our menu. Please order something else from the menu (send 'menu' to view available dishes).`;
+    }
+  }
   const before = counts(original?.lines ?? []),
     after = counts(o.lines ?? []);
   const delta = new Map<string, number>();
   let total = 0;
-  for (const dish of names) {
+  for (const dish of menuNames) {
     const qty = after.get(dish) ?? 0;
     if (!Number.isSafeInteger(total + qty * stock[dish].price))
       return "Please check this quantity with the counter.";
     const difference = qty - (before.get(dish) ?? 0);
     if (difference > stock[dish].available) {
       const alternative =
-        names.find(
+        menuNames.find(
           (n) =>
             n !== dish &&
             stock[n].available > 0 &&
             n.endsWith(dish.split(" ").at(-1)!),
         ) ??
-        (dish.endsWith("seekh") && stock.galouti.available > 0
+        (dish.endsWith("seekh") && stock.galouti?.available > 0
           ? "galouti"
           : undefined);
       return (
@@ -176,9 +182,10 @@ export function customer(
   return store.receive(owner, event, JSON.stringify([channel, text]), () => {
     const value = text.trim().toLowerCase();
     const stock = store.stock();
-    if (!stock.roti) return "Run npm run demo:reset first.";
+    const menuNames = Object.keys(stock);
+    if (!menuNames.length) return "Run npm run demo:reset first.";
     if (value === "menu")
-      return names
+      return menuNames
         .map(
           (d) =>
             d + " ₹" + stock[d].price / 100 + " (" + stock[d].available + ")",
@@ -246,11 +253,18 @@ export function customer(
       return "Change pending. Check status or discard this request first.";
     let fields: Message;
     try {
-      fields = extracted ?? parse(text);
+      fields = extracted ?? parse(text, menuNames);
     } catch (error) {
       if (error instanceof ZodError)
         return "Please send a positive whole quantity for each dish.";
       throw error;
+    }
+    const unavailable = findUnavailableItems(text, menuNames);
+    if (
+      unavailable.length > 0 &&
+      !/^(cancel|cancel order|cancel my order)( zk-[a-f0-9]+)?$/.test(value)
+    ) {
+      return `${unavailable.join(", ")} is not available on our menu. Please order something else from the menu (send 'menu' to view available dishes).`;
     }
     if (
       /cancel|replace(?! all\b)|instead/.test(value) ||
@@ -311,7 +325,7 @@ export function customer(
       return "Please finish or discard the current draft first.";
     const { edit, ...updates } = fields;
     const lines = pending
-      ? revise(pending.lines ?? [], text, fields)
+      ? revise(pending.lines ?? [], text, fields, menuNames)
       : fields.lines;
     if (typeof lines === "string") return lines;
     if (
@@ -320,7 +334,8 @@ export function customer(
         (edit && edit.action !== "add" && edit.action !== "replace"))
     )
       return "No open draft. Please check status or send a new order.";
-    const mentionedTargets = value.match(targetsPattern) ?? [];
+    const mentionedTargets =
+      value.match(buildTargetsPattern(menuNames)) ?? [];
     if (
       !pending &&
       ((!lines &&

@@ -1,6 +1,48 @@
-import { names } from "./menu.ts";
 import { ticket } from "./orders.ts";
-import { type Store, type Status } from "./store.ts";
+import { type Order, type Store, type Status } from "./store.ts";
+
+export function paymentThankYou(o: Order): string {
+  return `Payment received for ${o.id}. Thank you for ordering with Zaika Corner — please come again!`;
+}
+
+export function addMenuItem(
+  store: Store,
+  event: string,
+  {
+    dish,
+    pricePaise,
+    available,
+  }: { dish: string; pricePaise: number; available: number },
+): string {
+  const normalized = dish.trim().toLowerCase().replace(/\s+/g, " ");
+  if (
+    !normalized ||
+    ["seekh", "biryani", "all"].includes(normalized) ||
+    !/^[a-z0-9][a-z0-9 ]{0,48}[a-z0-9]$|^[a-z]{2,30}$/.test(normalized)
+  ) {
+    return "Enter a valid dish name (letters/numbers, e.g. paneer tikka).";
+  }
+  if (!Number.isSafeInteger(pricePaise) || pricePaise < 100) {
+    return "Price must be at least ₹1.";
+  }
+  if (!Number.isSafeInteger(available) || available < 0) {
+    return "Available stock must be 0 or greater.";
+  }
+  return store.receive(
+    "staff:Faizan",
+    event,
+    JSON.stringify(["menu:add", normalized, pricePaise, available]),
+    () => {
+      if (store.stock()[normalized]) {
+        return `${normalized} is already on the menu. Update its stock card below.`;
+      }
+      store.db
+        .prepare("INSERT INTO menu(dish, available, price) VALUES(?,?,?)")
+        .run(normalized, available, pricePaise);
+      return `Added ${normalized} (₹${pricePaise / 100}, ${available} left) to menu.`;
+    },
+  );
+}
 export function queue(store: Store) {
   const orders = store.list();
   const rows = orders
@@ -39,7 +81,7 @@ export function staff(
     const stock = command.match(/^stock (.+) (\d+)$/);
     if (
       stock &&
-      names.some((n) => n === stock[1]) &&
+      store.stock()[stock[1]] &&
       Number.isSafeInteger(Number(stock[2]))
     ) {
       if (
@@ -87,8 +129,14 @@ export function staff(
       cooking: "ready",
       ready: o.mode === "delivery" ? "dispatched" : "collected",
     };
-    if (action === "paid") o.paid = true;
-    else if (next[o.status] === action) {
+    if (action === "paid") {
+      if (o.paid) return "Payment already recorded. " + ticket(o);
+      o.paid = true;
+      o.decision = "Thank you for ordering with us! Please come again.";
+      o.revision++;
+      store.save(o);
+      return ticket(o) + " | " + paymentThankYou(o);
+    } else if (next[o.status] === action) {
       o.status = action as Status;
       if (action === "cooking" && !o.cookingStartedAt) {
         o.cookingStartedAt = new Date().toISOString();

@@ -5,7 +5,8 @@ import { readServerEnv } from "./env.ts";
 import { extractOrder, resolveGroqKey } from "./extract.ts";
 import type { Message } from "./menu.ts";
 import { customer } from "./orders.ts";
-import type { OutboundMessage, Store } from "./store.ts";
+import { paymentThankYou } from "./staff.ts";
+import type { Order, OutboundMessage, Store } from "./store.ts";
 import { processVoiceOrder, type Transcriber } from "./voice.ts";
 
 export type IncomingWhatsAppMessage = {
@@ -250,6 +251,28 @@ export async function dispatchWhatsAppReply(
   };
 }
 
+export async function notifyOrderPaid(
+  store: Store,
+  order: Order,
+  {
+    root = process.cwd(),
+    sendOutbound,
+  }: { root?: string; sendOutbound?: OutboundSender } = {},
+): Promise<OutboundMessage> {
+  const isWhatsApp = order.owner.startsWith("wa:");
+  return dispatchWhatsAppReply(store, {
+    actor: order.owner,
+    recipient: isWhatsApp ? order.owner.slice(3) : order.owner,
+    deliveryId: `paid:${order.id}:v${order.revision}`,
+    orderId: order.id,
+    body: paymentThankYou(order),
+    root,
+    sendOutbound: isWhatsApp
+      ? sendOutbound
+      : (sendOutbound ?? (async () => ({ status: "recorded" }))),
+  });
+}
+
 const activeStatuses = ["confirmed", "cooking", "ready"];
 
 export async function processWhatsAppWebhook(
@@ -368,6 +391,7 @@ export async function processWhatsAppWebhook(
             text,
             pending,
             active,
+            menuNames: Object.keys(store.stock()),
             root,
             model: languageModel,
           });
