@@ -1,6 +1,11 @@
 import { readServerEnv } from "./env.ts";
 import { describe } from "./menu.ts";
-import type { DelayNotification, Order, Store } from "./store.ts";
+import type {
+  DelayNotification,
+  Order,
+  OrderStore,
+  StoreTx,
+} from "./store.ts";
 
 export const DEFAULT_DELAY_MINUTES = 25;
 
@@ -19,8 +24,9 @@ export type OverdueEntry = {
   notification?: DelayNotification;
 };
 
-export function overdueOrders(
-  store: Store,
+export function collectOverdueOrders(
+  orders: Order[],
+  delayNotifications: DelayNotification[],
   {
     thresholdMinutes = delayThresholdMinutes(),
     now = new Date(),
@@ -30,12 +36,10 @@ export function overdueOrders(
   } = {},
 ): OverdueEntry[] {
   const nowMs = now.getTime();
-  const notifications = new Map(
-    store.delayNotifications().map((n) => [n.orderId, n]),
-  );
+  const notifications = new Map(delayNotifications.map((n) => [n.orderId, n]));
   const results: OverdueEntry[] = [];
 
-  for (const order of store.list()) {
+  for (const order of orders) {
     if (order.status !== "cooking" || !order.cookingStartedAt) continue;
     const startedMs = Date.parse(order.cookingStartedAt);
     if (!Number.isFinite(startedMs)) continue;
@@ -53,10 +57,30 @@ export function overdueOrders(
   return results;
 }
 
+export async function overdueOrders(
+  store: StoreTx,
+  {
+    thresholdMinutes = delayThresholdMinutes(),
+    now = new Date(),
+  }: {
+    thresholdMinutes?: number;
+    now?: Date;
+  } = {},
+): Promise<OverdueEntry[]> {
+  const [orders, delayNotifications] = await Promise.all([
+    store.list(),
+    store.delayNotifications(),
+  ]);
+  return collectOverdueOrders(orders, delayNotifications, {
+    thresholdMinutes,
+    now,
+  });
+}
+
 export type DelaySender = (notification: DelayNotification) => Promise<void> | void;
 
 export async function checkDelays(
-  store: Store,
+  store: OrderStore,
   {
     thresholdMinutes = delayThresholdMinutes(),
     now = new Date(),
@@ -73,8 +97,8 @@ export async function checkDelays(
   overdue: OverdueEntry[];
   sent: DelayNotification[];
 }> {
-  const pendingToNotify = store.transaction(() => {
-    const overdue = overdueOrders(store, { thresholdMinutes, now });
+  const pendingToNotify = await store.transaction(async (tx) => {
+    const overdue = await overdueOrders(tx, { thresholdMinutes, now });
     const created: DelayNotification[] = [];
     const nowIso = now.toISOString();
 
@@ -82,21 +106,18 @@ export async function checkDelays(
       if (entry.notified) continue;
       const order = entry.order;
       const msg = `${order.id} cooking for ${entry.elapsedMinutes} min (${describe(order.lines ?? [])}) — check kitchen ETA for ${order.owner.replace(/^(demo|eve|wa):/, "")}.`;
-      const inserted = store.db
-        .prepare(
-          "INSERT OR IGNORE INTO delay_notifications(order_id, revision, recipient, message, notified_at) VALUES(?,?,?,?,?)",
-        )
-        .run(order.id, order.revision, recipient, msg, nowIso);
-      if (inserted.changes > 0) {
+      const notification: DelayNotification = {
+        orderId: order.id,
+        revision: order.revision,
+        recipient,
+        message: msg,
+        notifiedAt: nowIso,
+      };
+      const inserted = await tx.recordDelayNotification(notification);
+      if (inserted) {
         order.delayNotifiedAt = nowIso;
-        store.save(order);
-        created.push({
-          orderId: order.id,
-          revision: order.revision,
-          recipient,
-          message: msg,
-          notifiedAt: nowIso,
-        });
+        await tx.save(order);
+        created.push(notification);
       }
     }
     return created;
@@ -110,7 +131,7 @@ export async function checkDelays(
 
   return {
     thresholdMinutes,
-    overdue: overdueOrders(store, { thresholdMinutes, now }),
+    overdue: await overdueOrders(store, { thresholdMinutes, now }),
     sent: pendingToNotify,
   };
 }

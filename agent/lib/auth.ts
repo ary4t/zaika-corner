@@ -46,13 +46,16 @@ export function staffCookieToken(secret: string): string {
 export function buildStaffCookieHeader(
   secret: string,
   maxAgeSeconds = 60 * 60 * 12,
+  secure = process.env.VERCEL === "1",
 ): string {
   const token = staffCookieToken(secret);
-  return `${STAFF_COOKIE}=${token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${maxAgeSeconds}`;
+  return `${STAFF_COOKIE}=${token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${maxAgeSeconds}${secure ? "; Secure" : ""}`;
 }
 
-export function clearStaffCookieHeader(): string {
-  return `${STAFF_COOKIE}=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0`;
+export function clearStaffCookieHeader(
+  secure = process.env.VERCEL === "1",
+): string {
+  return `${STAFF_COOKIE}=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0${secure ? "; Secure" : ""}`;
 }
 
 function readCookie(header: string | null, name: string): string | undefined {

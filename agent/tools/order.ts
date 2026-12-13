@@ -18,7 +18,7 @@ export default defineTool({
     if (!text) return "Please send your order as text.";
     const store = openDemo();
     try {
-      return customer(
+      return await customer(
         store,
         "eve:" + ctx.session.id,
         ctx.session.turn.id,
@@ -27,7 +27,7 @@ export default defineTool({
         Object.keys(fields).length ? fields : undefined,
       );
     } finally {
-      store.db.close();
+      await store.close();
     }
   },
 });

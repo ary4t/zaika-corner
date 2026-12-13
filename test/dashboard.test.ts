@@ -8,12 +8,16 @@ import { openDemo, type Order, type Stock } from "../agent/lib/store.ts";
 
 test("local dashboard shares the CLI ledger and rejects stale writes", async (t) => {
   const cwd = process.cwd();
+  const prevSqlite = process.env.ZAIKA_USE_SQLITE;
+  process.env.ZAIKA_USE_SQLITE = "1";
   const directory = mkdtempSync(join(tmpdir(), "zaika-web-"));
   process.chdir(directory);
   const db = openDemo();
-  t.after(() => {
-    db.db.close();
+  t.after(async () => {
+    await db.close();
     process.chdir(cwd);
+    if (prevSqlite === undefined) delete process.env.ZAIKA_USE_SQLITE;
+    else process.env.ZAIKA_USE_SQLITE = prevSqlite;
     rmSync(directory, { recursive: true, force: true });
   });
 
@@ -44,11 +48,11 @@ test("local dashboard shares the CLI ledger and rejects stale writes", async (t)
     );
   const action = (command: string, o: Order) =>
     write({ type: "staff", command, id: o.id, revision: o.revision });
-  assert.equal(read().status, 503);
-  db.reset();
-  assert.equal(read().status, 200);
+  assert.equal((await read()).status, 503);
+  await db.reset();
+  assert.equal((await read()).status, 200);
   assert.equal(
-    GET(new Request(url, { headers: { host: "example.com" } })).status,
+    (await GET(new Request(url, { headers: { host: "example.com" } }))).status,
     403,
   );
   assert.equal(
@@ -69,7 +73,7 @@ test("local dashboard shares the CLI ledger and rejects stale writes", async (t)
     ).status,
     400,
   );
-  assert.equal(db.stock().roti.available, 20);
+  assert.equal((await db.stock()).roti.available, 20);
   assert.equal(
     (
       await POST(
@@ -88,7 +92,7 @@ test("local dashboard shares the CLI ledger and rejects stale writes", async (t)
   assert.deepEqual((await send("add 4 roti", event)).orders[0], draft);
   const ticket = (await send("confirm " + draft.id + " v" + draft.revision))
     .orders[0];
-  assert.equal(db.list()[0].status, "confirmed");
+  assert.equal((await db.list())[0].status, "confirmed");
   const stale = await write({
     type: "stock",
     dish: "roti",
@@ -98,28 +102,28 @@ test("local dashboard shares the CLI ledger and rejects stale writes", async (t)
   assert.match(stale.reply, /Stock changed/);
   assert.equal(stale.stock.roti.available, 16);
   await write({ type: "stock", dish: "roti", available: 10, expected: 16 });
-  assert.equal(db.stock().roti.available, 10);
+  assert.equal((await db.stock()).roti.available, 10);
   await action("cooking", ticket);
   assert.match((await action("paid", ticket)).reply, /stale/);
   const proposal = (
     await send("Cancel the roti from my order, add 2 galouti instead.")
   ).orders[0];
   await action("reject", proposal);
-  assert.equal(db.list().length, 1);
-  assert.equal(db.list()[0].status, "cooking");
-  assert.match(db.list()[0].decision ?? "", /rejected/);
-  assert.equal(db.stock().galouti.available, 4);
+  assert.equal((await db.list()).length, 1);
+  assert.equal((await db.list())[0].status, "cooking");
+  assert.match((await db.list())[0].decision ?? "", /rejected/);
+  assert.equal((await db.stock()).galouti.available, 4);
   const replacement = (
     await send("Cancel the roti from my order, add 2 galouti instead.")
   ).orders[0];
   await action("approve", replacement);
-  assert.equal(db.list()[1].total, 50000);
+  assert.equal((await db.list())[1].total, 50000);
   await send("status");
   await send("haan");
-  assert.equal(db.list().length, 1);
-  assert.equal(db.list()[0].total, 76000);
-  assert.equal(db.stock().roti.available, 10);
-  assert.equal(db.stock().galouti.available, 2);
+  assert.equal((await db.list()).length, 1);
+  assert.equal((await db.list())[0].total, 76000);
+  assert.equal((await db.stock()).roti.available, 10);
+  assert.equal((await db.stock()).galouti.available, 2);
   const sample = await write({
     type: "message",
     contact: "Meera",
@@ -133,7 +137,7 @@ test("local dashboard shares the CLI ledger and rejects stale writes", async (t)
     channel: "Phone",
     text: "haan",
   });
-  const saved = db.list("demo:Meera")[0];
+  const saved = (await db.list("demo:Meera"))[0];
   assert.equal(saved.status, "confirmed");
   assert.deepEqual(saved.lines, [
     { dish: "veg biryani", qty: 1, note: "no spice" },

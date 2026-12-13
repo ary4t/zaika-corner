@@ -57,7 +57,7 @@ test("server reads Groq key privately without exposing it", (t) => {
 
 test("AI extraction handles free-form Hinglish pickup, per-dish notes, and ambiguous edits", async () => {
   const store = new Store(":memory:");
-  store.reset();
+  await store.reset();
   let calls = 0;
 
   const model = new MockLanguageModelV4({
@@ -85,7 +85,7 @@ test("AI extraction handles free-form Hinglish pickup, per-dish notes, and ambig
   });
 
   const send = async (event: string, text: string) => {
-    const orders = store.list("C1");
+    const orders = await store.list("C1");
     const pending = orders.find((o) => o.status === "draft");
     const extracted = await extractOrder({ text, pending, model });
     return customer(store, "C1", event, text, "WhatsApp", extracted);
@@ -102,13 +102,13 @@ test("AI extraction handles free-form Hinglish pickup, per-dish notes, and ambig
   assert.match(second, /2 × chicken biryani \(no spice\)/);
   assert.match(second, /4 × roti \(extra crispy\)/);
 
-  const beforeAmbiguous = store.list("C1")[0];
+  const beforeAmbiguous = (await store.list("C1"))[0];
   assert.equal(beforeAmbiguous.total, 50000);
-  assert.equal(store.stock().roti.available, 20);
+  assert.equal((await store.stock()).roti.available, 20);
 
   const ambiguous = await send("3", "thoda kam kar do");
   assert.match(ambiguous, /Kaunsi dish/);
-  assert.deepEqual(store.list("C1")[0], beforeAmbiguous);
+  assert.deepEqual((await store.list("C1"))[0], beforeAmbiguous);
 
   const reQuoted = await send("4", "haan");
   assert.match(reQuoted, /₹500/);
@@ -118,9 +118,9 @@ test("AI extraction handles free-form Hinglish pickup, per-dish notes, and ambig
   assert.match(confirmed, /confirmed/);
   assert.match(confirmed, /₹500/);
   assert.equal(calls, 3);
-  assert.equal(store.stock()["chicken biryani"].available, 18);
-  assert.equal(store.stock().roti.available, 16);
-  store.db.close();
+  assert.equal((await store.stock())["chicken biryani"].available, 18);
+  assert.equal((await store.stock()).roti.available, 16);
+  await store.close();
 });
 
 test("extractOrder classifies provider timeouts cleanly", async () => {
@@ -153,13 +153,17 @@ test("extractOrder classifies provider timeouts cleanly", async () => {
 
 test("desk API supports opt-in AI mode, preserves draft on timeout, and retries safely", async (t) => {
   const cwd = process.cwd();
+  const prevSqlite = process.env.ZAIKA_USE_SQLITE;
+  process.env.ZAIKA_USE_SQLITE = "1";
   const directory = mkdtempSync(join(tmpdir(), "zaika-ai-web-"));
   process.chdir(directory);
   const db = openDemo();
-  db.reset();
-  t.after(() => {
-    db.db.close();
+  await db.reset();
+  t.after(async () => {
+    await db.close();
     process.chdir(cwd);
+    if (prevSqlite === undefined) delete process.env.ZAIKA_USE_SQLITE;
+    else process.env.ZAIKA_USE_SQLITE = prevSqlite;
     rmSync(directory, { recursive: true, force: true });
   });
 
@@ -168,7 +172,7 @@ test("desk API supports opt-in AI mode, preserves draft on timeout, and retries 
   const url = origin + "/api/desk";
   const headers = { host, origin, "content-type": "application/json" };
 
-  const unconfigured = deskGet(new Request(url, { headers }), {
+  const unconfigured = await deskGet(new Request(url, { headers }), {
     ai: () => ({ configured: false, model: "openai/gpt-oss-20b" }),
   });
   assert.equal(unconfigured.status, 200);
@@ -193,7 +197,7 @@ test("desk API supports opt-in AI mode, preserves draft on timeout, and retries 
     { ai: () => ({ configured: false, model: "openai/gpt-oss-20b" }) },
   );
   assert.equal(rejected.status, 400);
-  assert.equal(db.list().length, 0);
+  assert.equal((await db.list()).length, 0);
 
   let extractCalls = 0;
   let shouldTimeout = false;
@@ -260,8 +264,8 @@ test("desk API supports opt-in AI mode, preserves draft on timeout, and retries 
   const timedOut = await send("chaar extra roti note extra crispy", retryEvent);
   assert.equal(timedOut.status, 504);
   assert.match(timedOut.body.error ?? "", /Original draft unchanged/);
-  assert.equal(db.list()[0].revision, 1);
-  assert.equal(db.list()[0].total, 44000);
+  assert.equal((await db.list())[0].revision, 1);
+  assert.equal((await db.list())[0].total, 44000);
 
   shouldTimeout = false;
   const retried = await send("chaar extra roti note extra crispy", retryEvent);
@@ -278,11 +282,11 @@ test("desk API supports opt-in AI mode, preserves draft on timeout, and retries 
   assert.equal(replayed.status, 200);
   assert.equal(replayed.body.reply, retried.body.reply);
   assert.equal(extractCalls, callsBeforeReplay);
-  assert.equal(db.list()[0].total, 50000);
+  assert.equal((await db.list())[0].total, 50000);
 
   const unclear = await send("make it 3");
   assert.equal(unclear.status, 200);
   assert.match(unclear.body.reply, /Kaunsi dish/);
-  assert.equal(db.list()[0].revision, 2);
-  assert.equal(db.list()[0].total, 50000);
+  assert.equal((await db.list())[0].revision, 2);
+  assert.equal((await db.list())[0].total, 50000);
 });

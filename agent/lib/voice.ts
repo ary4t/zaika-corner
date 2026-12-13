@@ -8,7 +8,7 @@ import { readServerEnv } from "./env.ts";
 import { extractOrder, resolveGroqKey } from "./extract.ts";
 import type { Message } from "./menu.ts";
 import { customer } from "./orders.ts";
-import type { Store } from "./store.ts";
+import type { OrderStore } from "./store.ts";
 
 const DEFAULT_TRANSCRIPTION_MODEL = "whisper-large-v3-turbo";
 const UNCLEAR_VOICE =
@@ -57,7 +57,7 @@ export async function transcribeVoiceNote({
 }
 
 export async function processVoiceOrder(
-  store: Store,
+  store: OrderStore,
   {
     owner,
     event,
@@ -105,7 +105,10 @@ export async function processVoiceOrder(
 
   let extracted: Message | undefined;
   if (mode === "ai") {
-    const orders = store.list(owner);
+    const [orders, stock] = await Promise.all([
+      store.list(owner),
+      store.stock(),
+    ]);
     const pending = orders.find((o) => o.status === "draft");
     const active = orders.find((o) =>
       ["confirmed", "cooking", "ready"].includes(o.status),
@@ -114,13 +117,13 @@ export async function processVoiceOrder(
       text: resolvedTranscript,
       pending,
       active,
-      menuNames: Object.keys(store.stock()),
+      menuNames: Object.keys(stock),
       root,
       model: languageModel,
     });
   }
 
-  const reply = customer(
+  const reply = await customer(
     store,
     owner,
     event,

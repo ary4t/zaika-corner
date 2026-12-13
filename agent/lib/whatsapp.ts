@@ -6,7 +6,7 @@ import { extractOrder, resolveGroqKey } from "./extract.ts";
 import type { Message } from "./menu.ts";
 import { customer } from "./orders.ts";
 import { paymentThankYou } from "./staff.ts";
-import type { Order, OutboundMessage, Store } from "./store.ts";
+import type { Order, OrderStore, OutboundMessage } from "./store.ts";
 import { processVoiceOrder, type Transcriber } from "./voice.ts";
 
 export type IncomingWhatsAppMessage = {
@@ -154,7 +154,7 @@ export type OutboundSender = (message: {
 }) => Promise<{ status: string }>;
 
 export async function dispatchWhatsAppReply(
-  store: Store,
+  store: OrderStore,
   {
     actor,
     recipient,
@@ -173,21 +173,9 @@ export async function dispatchWhatsAppReply(
     sendOutbound?: OutboundSender;
   },
 ): Promise<OutboundMessage> {
-  const existing = store.db
-    .prepare(
-      "SELECT delivery_id, actor, recipient, order_id, body, status, created FROM outbound_messages WHERE delivery_id=?",
-    )
-    .get(deliveryId);
+  const existing = await store.findOutbound(deliveryId);
   if (existing) {
-    return {
-      deliveryId: String(existing.delivery_id),
-      actor: String(existing.actor),
-      recipient: String(existing.recipient),
-      orderId: existing.order_id ? String(existing.order_id) : undefined,
-      body: String(existing.body),
-      status: String(existing.status),
-      created: String(existing.created),
-    };
+    return existing;
   }
 
   let status = "recorded";
@@ -225,34 +213,18 @@ export async function dispatchWhatsAppReply(
     }
   }
 
-  const created = new Date().toISOString();
-  store.db
-    .prepare(
-      "INSERT OR IGNORE INTO outbound_messages(delivery_id, actor, recipient, order_id, body, status, created) VALUES(?,?,?,?,?,?,?)",
-    )
-    .run(
-      deliveryId,
-      actor,
-      recipient,
-      orderId ?? null,
-      textBody,
-      status,
-      created,
-    );
-
-  return {
+  return store.recordOutbound({
     deliveryId,
     actor,
     recipient,
     orderId,
     body: textBody,
     status,
-    created,
-  };
+  });
 }
 
 export async function notifyOrderPaid(
-  store: Store,
+  store: OrderStore,
   order: Order,
   {
     root = process.cwd(),
@@ -276,7 +248,7 @@ export async function notifyOrderPaid(
 const activeStatuses = ["confirmed", "cooking", "ready"];
 
 export async function processWhatsAppWebhook(
-  store: Store,
+  store: OrderStore,
   {
     rawBody,
     signature,
@@ -347,14 +319,12 @@ export async function processWhatsAppWebhook(
   for (const msg of messages) {
     // Identity is bound strictly to verified senderId, never display name.
     const actor = "wa:" + msg.senderId;
-    const existingReceipt = store.db
-      .prepare("SELECT reply FROM receipts WHERE actor=? AND event=?")
-      .get(actor, msg.deliveryId);
+    const existingReply = await store.findReceipt(actor, msg.deliveryId);
 
     let reply: string;
     if (msg.audioId || msg.audioBase64) {
-      if (existingReceipt) {
-        reply = String(existingReceipt.reply);
+      if (existingReply !== undefined) {
+        reply = existingReply;
       } else {
         let audioBase64 = msg.audioBase64;
         if (!audioBase64 && msg.audioId) {
@@ -382,8 +352,11 @@ export async function processWhatsAppWebhook(
     } else {
       const text = msg.text!;
       let extracted: Message | undefined;
-      if (useAi && !existingReceipt) {
-        const orders = store.list(actor);
+      if (useAi && existingReply === undefined) {
+        const [orders, stock] = await Promise.all([
+          store.list(actor),
+          store.stock(),
+        ]);
         const pending = orders.find((o) => o.status === "draft");
         const active = orders.find((o) => activeStatuses.includes(o.status));
         try {
@@ -391,7 +364,7 @@ export async function processWhatsAppWebhook(
             text,
             pending,
             active,
-            menuNames: Object.keys(store.stock()),
+            menuNames: Object.keys(stock),
             root,
             model: languageModel,
           });
@@ -400,11 +373,18 @@ export async function processWhatsAppWebhook(
           extracted = undefined;
         }
       }
-      reply = customer(store, actor, msg.deliveryId, text, "WhatsApp", extracted);
+      reply = await customer(
+        store,
+        actor,
+        msg.deliveryId,
+        text,
+        "WhatsApp",
+        extracted,
+      );
     }
 
     const mentionedOrder = reply.match(/\bZK-[A-F0-9]+\b/i)?.[0]?.toUpperCase();
-    const orderId = mentionedOrder ?? store.list(actor)[0]?.id;
+    const orderId = mentionedOrder ?? (await store.list(actor))[0]?.id;
     const outbound = await dispatchWhatsAppReply(store, {
       actor,
       recipient: msg.senderId,

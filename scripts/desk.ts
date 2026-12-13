@@ -13,10 +13,10 @@ const event = process.env.ZAIKA_EVENT ?? randomUUID();
 try {
   console.log("Zaika Corner • Sample data");
   if (action === "reset") {
-    store.reset();
-    console.log(queue(store));
+    await store.reset();
+    console.log(await queue(store));
   } else if (action === "tickets") {
-    console.log(queue(store));
+    console.log(await queue(store));
   } else if (action === "staff" && contact === "delays") {
     const minutes = rest[0] ? Number(rest[0]) : delayThresholdMinutes();
     const result = await checkDelays(store, { thresholdMinutes: minutes });
@@ -26,9 +26,9 @@ try {
         : `No new overdue cooking tickets (>= ${result.thresholdMinutes} min).`,
     );
   } else if (action === "staff" && contact) {
-    const reply = staff(store, event, [contact, ...rest].join(" "));
+    const reply = await staff(store, event, [contact, ...rest].join(" "));
     if (contact === "paid" && reply.includes("Thank you for ordering")) {
-      const paidOrder = store.list().find((o) => o.id === rest[0]);
+      const paidOrder = (await store.list()).find((o) => o.id === rest[0]);
       if (paidOrder) {
         await notifyOrderPaid(store, paidOrder);
       }
@@ -43,7 +43,7 @@ try {
     console.log(result.reply);
   } else if (["chat", "phone"].includes(action) && contact && rest.length) {
     console.log(
-      customer(
+      await customer(
         store,
         "demo:" + contact,
         event,
@@ -58,5 +58,5 @@ try {
     process.exitCode = 1;
   }
 } finally {
-  store.db.close();
+  await store.close();
 }

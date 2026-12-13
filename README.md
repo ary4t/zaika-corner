@@ -146,7 +146,7 @@ zaika-corner/
 │       ├── menu.ts               # Seeded prices, Hinglish parser & out-of-menu item guard
 │       ├── orders.ts             # Quotes, ownership, atomic confirmation & change proposals
 │       ├── staff.ts              # Queue formatting, cooking/ready/paid/approval & menu creation
-│       ├── store.ts              # SQLite store (orders, menu, receipts, outbound, delays)
+│       ├── store.ts              # Async SQLite / Postgres store (orders, menu, receipts, outbound, delays)
 │       ├── voice.ts              # Whisper audio transcription & voice-note order workflow
 │       └── whatsapp.ts           # Meta webhook signature check, audio download & reply dispatch
 ├── web/
@@ -177,8 +177,10 @@ zaika-corner/
 │   ├── edits.test.ts             # Draft editing & clarification tests
 │   ├── milestones.test.ts        # Webhooks, staff auth, voice, delays, dynamic menu & a11y
 │   ├── orders.test.ts            # Ownership, retries, rollbacks, out-of-menu & paid tests
+│   ├── postgres.test.ts          # Optional live Postgres/Supabase race, dedup & delay checks
 │   └── race.ts                   # Concurrent SQLite worker for last-plate race test
 ├── .env.example                  # Template of optional environment variable names
+├── vercel.json                   # Vercel Next.js build & outputDirectory config
 ├── IMPLEMENTATION.md             # Architecture standards & Milestone 1–10 roadmap
 ├── package.json                  # Scripts & locked dependencies
 └── tsconfig.json                 # TypeScript config
@@ -190,6 +192,7 @@ Keep all secrets in a private `.env.local` on the server. Without these variable
 
 | Variable | Purpose |
 | --- | --- |
+| `DATABASE_URL` | Optional Supabase/Postgres pooler connection string (uses local SQLite when unset). |
 | `GROQ_API_KEY` | Enables Groq text extraction and Whisper audio transcription. |
 | `ZAIKA_AI_MODEL` | Optional Groq language model override (default `openai/gpt-oss-20b`). |
 | `ZAIKA_TRANSCRIPTION_MODEL` | Optional Groq transcription model override (default `whisper-large-v3-turbo`). |

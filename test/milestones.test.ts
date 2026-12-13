@@ -22,22 +22,26 @@ function sign(body: string, secret: string) {
   return "sha256=" + createHmac("sha256", secret).update(body).digest("hex");
 }
 
-function setupTempDesk(t: test.TestContext) {
+async function setupTempDesk(t: test.TestContext) {
   const cwd = process.cwd();
+  const prevSqlite = process.env.ZAIKA_USE_SQLITE;
+  process.env.ZAIKA_USE_SQLITE = "1";
   const directory = mkdtempSync(join(tmpdir(), "zaika-m89-"));
   process.chdir(directory);
   const db = openDemo();
-  db.reset();
-  t.after(() => {
-    db.db.close();
+  await db.reset();
+  t.after(async () => {
+    await db.close();
     process.chdir(cwd);
+    if (prevSqlite === undefined) delete process.env.ZAIKA_USE_SQLITE;
+    else process.env.ZAIKA_USE_SQLITE = prevSqlite;
     rmSync(directory, { recursive: true, force: true });
   });
   return { directory, db };
 }
 
 test("WhatsApp webhook verifies signatures, separates same-name senders, deduplicates deliveries, and matches outbound replies", async (t) => {
-  const { db } = setupTempDesk(t);
+  const { db } = await setupTempDesk(t);
   const secret = "wa-test-secret";
   const url = "http://127.0.0.1:3000/api/whatsapp";
   const sentOutbound: Array<{ recipient: string; body: string; orderId?: string }> =
@@ -75,7 +79,7 @@ test("WhatsApp webhook verifies signatures, separates same-name senders, dedupli
     { secret, sendOutbound },
   );
   assert.equal(invalidSig.status, 401);
-  assert.equal(db.list().length, 0);
+  assert.equal((await db.list()).length, 0);
 
   async function deliver(payload: object) {
     const raw = JSON.stringify(payload);
@@ -136,7 +140,7 @@ test("WhatsApp webhook verifies signatures, separates same-name senders, dedupli
     processed: Array<{ reply: string; outbound: { orderId?: string } }>;
   };
   assert.match(firstJson.processed[0].reply, /confirmed/);
-  assert.equal(db.stock()["chicken seekh"].available, 0);
+  assert.equal((await db.stock())["chicken seekh"].available, 0);
 
   const countBeforeReplay = sentOutbound.length;
   const replayConfirm = await deliver(confirmPayload);
@@ -145,7 +149,7 @@ test("WhatsApp webhook verifies signatures, separates same-name senders, dedupli
   };
   assert.equal(replayJson.processed[0].reply, firstJson.processed[0].reply);
   assert.equal(sentOutbound.length, countBeforeReplay);
-  assert.equal(db.stock()["chicken seekh"].available, 0);
+  assert.equal((await db.stock())["chicken seekh"].available, 0);
 
   // Confirm Sharma-2 separately and verify distinct order IDs & outbound matching
   const s2Confirm = await deliver({
@@ -161,7 +165,7 @@ test("WhatsApp webhook verifies signatures, separates same-name senders, dedupli
   const s2Id = s2Json.processed[0].outbound.orderId;
   assert.ok(s1Id && s2Id && s1Id !== s2Id);
   assert.equal(s2Json.processed[0].outbound.recipient, "919800000002");
-  assert.equal(db.outbound().length, 4);
+  assert.equal((await db.outbound()).length, 4);
 
   // Customer cannot approve their own change request
   await deliver({
@@ -169,13 +173,13 @@ test("WhatsApp webhook verifies signatures, separates same-name senders, dedupli
     deliveryId: "wamid.s1.change",
     text: "cancel order",
   });
-  const changeDraft = db.list("wa:919800000001")[0];
+  const changeDraft = (await db.list("wa:919800000001"))[0];
   await deliver({
     senderId: "919800000001",
     deliveryId: "wamid.s1.spoof-approve",
     text: `approve ${changeDraft.id} v1`,
   });
-  assert.equal(db.list("wa:919800000001")[0].change?.approved, false);
+  assert.equal((await db.list("wa:919800000001"))[0].change?.approved, false);
 
   // Webhook verification challenge check
   const prevVerify = process.env.ZAIKA_WHATSAPP_VERIFY_TOKEN;
@@ -194,7 +198,7 @@ test("WhatsApp webhook verifies signatures, separates same-name senders, dedupli
 });
 
 test("staff authentication guards staff, stock, and delay actions without leaking tokens", async (t) => {
-  const { db } = setupTempDesk(t);
+  const { db } = await setupTempDesk(t);
   const prevToken = process.env.ZAIKA_STAFF_TOKEN;
   process.env.ZAIKA_STAFF_TOKEN = "faizan-secret-token";
   t.after(() => {
@@ -207,7 +211,7 @@ test("staff authentication guards staff, stock, and delay actions without leakin
   const url = origin + "/api/desk";
   const baseHeaders = { host, origin, "content-type": "application/json" };
 
-  const getRes = deskGet(new Request(url, { headers: baseHeaders }));
+  const getRes = await deskGet(new Request(url, { headers: baseHeaders }));
   const getJson = (await getRes.json()) as {
     staffAuth: { required: boolean; authenticated: boolean };
   };
@@ -231,7 +235,7 @@ test("staff authentication guards staff, stock, and delay actions without leakin
     assert.equal(res.status, 401);
     assert.equal("orders" in await res.json(), false);
   }
-  assert.equal(db.list("demo:A").length, 0);
+  assert.equal((await db.list("demo:A")).length, 0);
 
   // Unauthenticated stock update must be rejected
   const unauthStock = await deskPost(
@@ -248,7 +252,7 @@ test("staff authentication guards staff, stock, and delay actions without leakin
     }),
   );
   assert.equal(unauthStock.status, 401);
-  assert.equal(db.stock().roti.available, 20);
+  assert.equal((await db.stock()).roti.available, 20);
 
   // Wrong token login fails
   const badLogin = await sessionPost(
@@ -272,7 +276,9 @@ test("staff authentication guards staff, stock, and delay actions without leakin
   const cookie = goodLogin.headers.get("set-cookie")?.split(";")[0] ?? "";
   assert.match(cookie, /^zaika_staff=/);
 
-  const unlocked = deskGet(new Request(url, { headers: { ...baseHeaders, cookie } }));
+  const unlocked = await deskGet(
+    new Request(url, { headers: { ...baseHeaders, cookie } }),
+  );
   assert.equal(unlocked.status, 200);
   assert.equal("outbound" in await unlocked.json(), false);
   const authStock = await deskPost(
@@ -289,7 +295,7 @@ test("staff authentication guards staff, stock, and delay actions without leakin
     }),
   );
   assert.equal(authStock.status, 200);
-  assert.equal(db.stock().roti.available, 5);
+  assert.equal((await db.stock()).roti.available, 5);
 
   const logout = sessionDelete(
     new Request(origin + "/api/staff/session", {
@@ -301,7 +307,7 @@ test("staff authentication guards staff, stock, and delay actions without leakin
 });
 
 test("remote desk fails closed when staff credentials are missing", async (t) => {
-  setupTempDesk(t);
+  await setupTempDesk(t);
   const previous = { ...process.env };
   t.after(() => {
     for (const key of ["ZAIKA_ALLOW_REMOTE", "ZAIKA_STAFF_TOKEN"]) {
@@ -313,7 +319,7 @@ test("remote desk fails closed when staff credentials are missing", async (t) =>
   delete process.env.ZAIKA_STAFF_TOKEN;
   const url = "https://counter.example/api/desk";
   const headers = { host: "counter.example", "content-type": "application/json" };
-  const read = deskGet(new Request(url, { headers }));
+  const read = await deskGet(new Request(url, { headers }));
   assert.equal(read.status, 503);
   assert.equal("orders" in await read.json(), false);
   const write = await deskPost(new Request(url, { method: "POST", headers, body: "{}" }));
@@ -322,7 +328,7 @@ test("remote desk fails closed when staff credentials are missing", async (t) =>
 
 test("voice note workflow handles failed transcription, missing quantities, and distinct per-dish spice notes", async () => {
   const store = new Store(":memory:");
-  store.reset();
+  await store.reset();
 
   // Failed / inaudible transcription reserves no stock
   const failed = await processVoiceOrder(store, {
@@ -335,7 +341,7 @@ test("voice note workflow handles failed transcription, missing quantities, and 
   });
   assert.equal(failed.ok, false);
   assert.match(failed.reply, /Voice note samajh nahi aaya/);
-  assert.equal(store.list("V1").length, 0);
+  assert.equal((await store.list("V1")).length, 0);
 
   // Missing quantity for one of the dishes must ask for clarification and reserve zero stock
   const missingQty = await processVoiceOrder(store, {
@@ -345,9 +351,9 @@ test("voice note workflow handles failed transcription, missing quantities, and 
   });
   assert.equal(missingQty.ok, true);
   assert.match(missingQty.reply, /Kitni plates chahiye/);
-  assert.equal(store.list("V1").length, 0);
-  assert.equal(store.stock()["veg biryani"].available, 20);
-  assert.equal(store.stock()["chicken biryani"].available, 20);
+  assert.equal((await store.list("V1")).length, 0);
+  assert.equal((await store.stock())["veg biryani"].available, 20);
+  assert.equal((await store.stock())["chicken biryani"].available, 20);
 
   // Whisper can split "pickup" and use a period in a spoken time.
   await processVoiceOrder(store, {
@@ -356,7 +362,7 @@ test("voice note workflow handles failed transcription, missing quantities, and 
     transcript:
       "1 chicken biryani, no spice, 1 mutton biryani, normal. This is for pick up at 8.30 pm.",
   });
-  const spoken = store.list("V2")[0];
+  const spoken = (await store.list("V2"))[0];
   assert.equal(spoken.mode, "pickup");
   assert.equal(spoken.time, "8:30 pm");
   assert.equal(spoken.total, 48000);
@@ -372,16 +378,16 @@ test("voice note workflow handles failed transcription, missing quantities, and 
   });
   assert.equal(quoted.ok, true);
   assert.match(quoted.reply, /₹380/);
-  customer(store, "V1", "4", "haan", "Transcript");
-  const saved = store.list("V1")[0];
+  await customer(store, "V1", "4", "haan", "Transcript");
+  const saved = (await store.list("V1"))[0];
   assert.equal(saved.status, "confirmed");
   assert.deepEqual(saved.lines, [
     { dish: "veg biryani", qty: 1, note: "no spice" },
     { dish: "chicken biryani", qty: 1, note: "normal" },
   ]);
-  assert.equal(store.stock()["veg biryani"].available, 19);
-  assert.equal(store.stock()["chicken biryani"].available, 19);
-  store.db.close();
+  assert.equal((await store.stock())["veg biryani"].available, 19);
+  assert.equal((await store.stock())["chicken biryani"].available, 19);
+  await store.close();
 });
 
 test("delay checks persist across restarts and notify once only for overdue cooking tickets", async (t) => {
@@ -390,32 +396,32 @@ test("delay checks persist across restarts and notify once only for overdue cook
   const file = join(dir, "delay.sqlite");
 
   let store = new Store(file);
-  store.reset();
+  await store.reset();
 
-  const createTicket = (owner: string, ev: string) => {
-    customer(store, owner, ev + "a", "1 roti pickup");
-    customer(store, owner, ev + "b", "haan");
-    return store.list(owner)[0];
+  const createTicket = async (owner: string, ev: string) => {
+    await customer(store, owner, ev + "a", "1 roti pickup");
+    await customer(store, owner, ev + "b", "haan");
+    return (await store.list(owner))[0];
   };
 
-  const overdueTicket = createTicket("D1", "1");
-  const readyTicket = createTicket("D2", "2");
-  const cancelledTicket = createTicket("D3", "3");
+  const overdueTicket = await createTicket("D1", "1");
+  const readyTicket = await createTicket("D2", "2");
+  const cancelledTicket = await createTicket("D3", "3");
 
-  staff(store, "s1", `cooking ${overdueTicket.id} v1`);
-  staff(store, "s2", `cooking ${readyTicket.id} v1`);
-  staff(store, "s3", `ready ${readyTicket.id} v2`);
-  customer(store, "D3", "3c", "cancel order");
-  const cancelReq = store.list("D3")[0];
-  staff(store, "s4", `approve ${cancelReq.id} v1`);
-  customer(store, "D3", "3d", "haan");
+  await staff(store, "s1", `cooking ${overdueTicket.id} v1`);
+  await staff(store, "s2", `cooking ${readyTicket.id} v1`);
+  await staff(store, "s3", `ready ${readyTicket.id} v2`);
+  await customer(store, "D3", "3c", "cancel order");
+  const cancelReq = (await store.list("D3"))[0];
+  await staff(store, "s4", `approve ${cancelReq.id} v1`);
+  await customer(store, "D3", "3d", "haan");
 
   // Backdate cookingStartedAt to 35 minutes ago for overdue & ready/cancelled checks
   const thirtyFiveMinsAgo = new Date(Date.now() - 35 * 60_000).toISOString();
-  for (const row of store.list()) {
+  for (const row of await store.list()) {
     if (row.id === overdueTicket.id || row.id === readyTicket.id || row.id === cancelledTicket.id) {
       row.cookingStartedAt = thirtyFiveMinsAgo;
-      store.save(row);
+      await store.save(row);
     }
   }
 
@@ -431,7 +437,7 @@ test("delay checks persist across restarts and notify once only for overdue cook
   assert.equal(firstRun.sent.length, 1);
 
   // Close and reopen SQLite to verify persistence across restarts
-  store.db.close();
+  await store.close();
   store = new Store(file);
 
   const secondRun = await checkDelays(store, {
@@ -443,9 +449,9 @@ test("delay checks persist across restarts and notify once only for overdue cook
   });
   assert.equal(secondRun.sent.length, 0);
   assert.deepEqual(delivered, [overdueTicket.id]);
-  assert.equal(store.delayNotifications().length, 1);
-  assert.equal(store.delayNotifications()[0].orderId, overdueTicket.id);
-  store.db.close();
+  assert.equal((await store.delayNotifications()).length, 1);
+  assert.equal((await store.delayNotifications())[0].orderId, overdueTicket.id);
+  await store.close();
 });
 
 test("dashboard markup and styles include keyboard dialog focus return and accessibility controls", () => {
@@ -464,7 +470,7 @@ test("dashboard markup and styles include keyboard dialog focus return and acces
 
 test("WhatsApp webhook handles voice notes and AI-extracted Hinglish messages", async () => {
   const store = new Store(":memory:");
-  store.reset();
+  await store.reset();
   const secret = "wa-voice-secret";
   const outbound: Array<{ recipient: string; body: string }> = [];
 
@@ -530,7 +536,7 @@ test("WhatsApp webhook handles voice notes and AI-extracted Hinglish messages", 
   if (failedVoice.ok) {
     assert.match(failedVoice.processed[0].reply, /Voice note samajh nahi aaya/);
   }
-  assert.equal(store.list("wa:919811111111").length, 0);
+  assert.equal((await store.list("wa:919811111111")).length, 0);
 
   // Successful audio download + transcription + AI extraction
   const voiceBody = JSON.stringify({
@@ -589,19 +595,19 @@ test("WhatsApp webhook handles voice notes and AI-extracted Hinglish messages", 
     },
   });
   assert.equal(confirmed.ok, true);
-  const saved = store.list("wa:919811111111")[0];
+  const saved = (await store.list("wa:919811111111"))[0];
   assert.equal(saved.status, "confirmed");
   assert.deepEqual(saved.lines, [
     { dish: "veg biryani", qty: 1, note: "no spice" },
     { dish: "chicken biryani", qty: 1, note: "normal" },
   ]);
-  assert.equal(store.stock()["veg biryani"].available, 19);
-  assert.equal(store.stock()["chicken biryani"].available, 19);
-  store.db.close();
+  assert.equal((await store.stock())["veg biryani"].available, 19);
+  assert.equal((await store.stock())["chicken biryani"].available, 19);
+  await store.close();
 });
 
 test("marking a WhatsApp order paid sends a thank-you message and non-menu WhatsApp orders are rejected", async (t) => {
-  const { db } = setupTempDesk(t);
+  const { db } = await setupTempDesk(t);
   const secret = "wa-paid-secret";
   const sentOutbound: Array<{ recipient: string; body: string; orderId?: string }> =
     [];
@@ -624,7 +630,7 @@ test("marking a WhatsApp order paid sends a thank-you message and non-menu Whats
   assert.equal(offMenu.ok, true);
   assert.match(sentOutbound[0].body, /not available on our menu/i);
   assert.match(sentOutbound[0].body, /order something else/i);
-  assert.equal(db.list("wa:919822222222").length, 0);
+  assert.equal((await db.list("wa:919822222222")).length, 0);
 
   // Confirm a valid WhatsApp order, then mark it paid via deskPost
   for (const [id, text] of [
@@ -646,7 +652,7 @@ test("marking a WhatsApp order paid sends a thank-you message and non-menu Whats
       },
     });
   }
-  const order = db.list("wa:919822222222")[0];
+  const order = (await db.list("wa:919822222222"))[0];
   assert.equal(order.status, "confirmed");
 
   const host = "127.0.0.1:3000";
@@ -679,7 +685,7 @@ test("marking a WhatsApp order paid sends a thank-you message and non-menu Whats
 });
 
 test("dashboard can add a new dish to the menu and customers can order and edit it", async (t) => {
-  const { db } = setupTempDesk(t);
+  const { db } = await setupTempDesk(t);
   const host = "127.0.0.1:3000";
   const origin = "http://" + host;
   const headers = { host, origin, "content-type": "application/json" };
@@ -711,197 +717,7 @@ test("dashboard can add a new dish to the menu and customers can order and edit 
   });
   assert.equal(before.status, 200);
   assert.match(before.body.reply, /not available on our menu/i);
-  assert.equal(db.list("demo:Neha").length, 0);
-
-  // Add paneer tikka from the web Stock/Menu endpoint
-  const added = await post({
-    type: "menu",
-    dish: "Paneer Tikka",
-    price: 240,
-    available: 5,
-  });
-  assert.equal(added.status, 200);
-  assert.match(added.body.reply, /Added paneer tikka/i);
-  assert.deepEqual(added.body.stock["paneer tikka"], {
-    available: 5,
-    price: 24000,
-  });
-
-  // Duplicate dish is rejected cleanly
-  const dup = await post({
-    type: "menu",
-    dish: "paneer tikka",
-    price: 250,
-    available: 3,
-  });
-  assert.match(dup.body.reply, /already on the menu/i);
-
-  // Update stock for the newly added dish
-  const stockUp = await post({
-    type: "stock",
-    dish: "paneer tikka",
-    available: 8,
-    expected: 5,
-  });
-  assert.equal(stockUp.body.stock["paneer tikka"].available, 8);
-
-  // Customer orders, edits, and confirms the new dish
-  const quoted = await post({
-    type: "message",
-    contact: "Neha",
-    channel: "WhatsApp",
-    text: "2 paneer tikka pickup 8:45 pm",
-  });
-  assert.match(quoted.body.reply, /₹480/);
-
-  const edited = await post({
-    type: "message",
-    contact: "Neha",
-    channel: "WhatsApp",
-    text: "add 1 roti",
-  });
-  assert.match(edited.body.reply, /₹495/);
-
-  const confirmed = await post({
-    type: "message",
-    contact: "Neha",
-    channel: "WhatsApp",
-    text: "haan",
-  });
-  assert.match(confirmed.body.reply, /confirmed/);
-  assert.equal(confirmed.body.stock["paneer tikka"].available, 6);
-  assert.equal(confirmed.body.stock.roti.available, 19);
-});
-
-test("dashboard can add a new dish to the menu and customers can order and edit it", async (t) => {
-  const { db } = setupTempDesk(t);
-  const host = "127.0.0.1:3000";
-  const origin = "http://" + host;
-  const headers = { host, origin, "content-type": "application/json" };
-
-  async function post(payload: object) {
-    const res = await deskPost(
-      new Request(origin + "/api/desk", {
-        method: "POST",
-        headers,
-        body: JSON.stringify({ ...payload, event: crypto.randomUUID() }),
-      }),
-    );
-    return {
-      status: res.status,
-      body: (await res.json()) as {
-        reply: string;
-        orders: Order[];
-        stock: Record<string, { available: number; price: number }>;
-      },
-    };
-  }
-
-  // Before adding: ordering paneer tikka is rejected
-  const before = await post({
-    type: "message",
-    contact: "Neha",
-    channel: "WhatsApp",
-    text: "2 paneer tikka pickup",
-  });
-  assert.equal(before.status, 200);
-  assert.match(before.body.reply, /not available on our menu/i);
-  assert.equal(db.list("demo:Neha").length, 0);
-
-  // Add paneer tikka from the web Stock/Menu endpoint
-  const added = await post({
-    type: "menu",
-    dish: "Paneer Tikka",
-    price: 240,
-    available: 5,
-  });
-  assert.equal(added.status, 200);
-  assert.match(added.body.reply, /Added paneer tikka/i);
-  assert.deepEqual(added.body.stock["paneer tikka"], {
-    available: 5,
-    price: 24000,
-  });
-
-  // Duplicate dish is rejected cleanly
-  const dup = await post({
-    type: "menu",
-    dish: "paneer tikka",
-    price: 250,
-    available: 3,
-  });
-  assert.match(dup.body.reply, /already on the menu/i);
-
-  // Update stock for the newly added dish
-  const stockUp = await post({
-    type: "stock",
-    dish: "paneer tikka",
-    available: 8,
-    expected: 5,
-  });
-  assert.equal(stockUp.body.stock["paneer tikka"].available, 8);
-
-  // Customer orders, edits, and confirms the new dish
-  const quoted = await post({
-    type: "message",
-    contact: "Neha",
-    channel: "WhatsApp",
-    text: "2 paneer tikka pickup 8:45 pm",
-  });
-  assert.match(quoted.body.reply, /₹480/);
-
-  const edited = await post({
-    type: "message",
-    contact: "Neha",
-    channel: "WhatsApp",
-    text: "add 1 roti",
-  });
-  assert.match(edited.body.reply, /₹495/);
-
-  const confirmed = await post({
-    type: "message",
-    contact: "Neha",
-    channel: "WhatsApp",
-    text: "haan",
-  });
-  assert.match(confirmed.body.reply, /confirmed/);
-  assert.equal(confirmed.body.stock["paneer tikka"].available, 6);
-  assert.equal(confirmed.body.stock.roti.available, 19);
-});
-
-test("dashboard can add a new dish to the menu and customers can order and edit it", async (t) => {
-  const { db } = setupTempDesk(t);
-  const host = "127.0.0.1:3000";
-  const origin = "http://" + host;
-  const headers = { host, origin, "content-type": "application/json" };
-
-  async function post(payload: object) {
-    const res = await deskPost(
-      new Request(origin + "/api/desk", {
-        method: "POST",
-        headers,
-        body: JSON.stringify({ ...payload, event: crypto.randomUUID() }),
-      }),
-    );
-    return {
-      status: res.status,
-      body: (await res.json()) as {
-        reply: string;
-        orders: Order[];
-        stock: Record<string, { available: number; price: number }>;
-      },
-    };
-  }
-
-  // Before adding: ordering paneer tikka is rejected
-  const before = await post({
-    type: "message",
-    contact: "Neha",
-    channel: "WhatsApp",
-    text: "2 paneer tikka pickup",
-  });
-  assert.equal(before.status, 200);
-  assert.match(before.body.reply, /not available on our menu/i);
-  assert.equal(db.list("demo:Neha").length, 0);
+  assert.equal((await db.list("demo:Neha")).length, 0);
 
   // Add paneer tikka from the web Stock/Menu endpoint
   const added = await post({

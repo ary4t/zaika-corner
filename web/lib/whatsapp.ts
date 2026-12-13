@@ -1,5 +1,5 @@
 import { readServerEnv } from "../../agent/lib/env.ts";
-import { openDemo } from "../../agent/lib/store.ts";
+import { withDemoStore } from "../../agent/lib/store.ts";
 import {
   processWhatsAppWebhook,
   type OutboundSender,
@@ -26,9 +26,8 @@ export async function whatsappPost(
   const root = projectRoot();
   const rawBody = await req.text();
   const signature = req.headers.get("x-hub-signature-256");
-  const store = openDemo(root);
-  try {
-    if (!store.stock().roti) {
+  return withDemoStore(root, async (store) => {
+    if (!(await store.stock()).roti) {
       return Response.json(
         {
           error:
@@ -51,7 +50,5 @@ export async function whatsappPost(
       status: 200,
       headers: { "Cache-Control": "no-store" },
     });
-  } finally {
-    store.db.close();
-  }
+  });
 }

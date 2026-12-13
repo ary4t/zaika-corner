@@ -7,8 +7,8 @@ import {
 } from "../../agent/lib/auth.ts";
 import {
   checkDelays,
+  collectOverdueOrders,
   delayThresholdMinutes,
-  overdueOrders,
   type DelaySender,
 } from "../../agent/lib/delays.ts";
 import {
@@ -19,7 +19,7 @@ import {
 import { type Message } from "../../agent/lib/menu.ts";
 import { customer } from "../../agent/lib/orders.ts";
 import { addMenuItem, staff } from "../../agent/lib/staff.ts";
-import { openDemo } from "../../agent/lib/store.ts";
+import { withDemoStore, type OrderStore } from "../../agent/lib/store.ts";
 import {
   processVoiceOrder,
   voiceStatus,
@@ -103,9 +103,9 @@ function getAiInfo(root: string, deps?: DeskDeps) {
   return deps?.ai ? deps.ai() : aiStatus(root);
 }
 
-function snapshotResponse(
+async function snapshotResponse(
   req: Request,
-  store: ReturnType<typeof openDemo>,
+  store: OrderStore,
   reply: string,
   root: string,
   deps?: DeskDeps,
@@ -114,19 +114,27 @@ function snapshotResponse(
   const thresholdMinutes = delayThresholdMinutes(root);
   const auth = staffAuthConfig(root);
   const authenticated = authorizeStaffRequest(req, root).ok;
+  const snapshot = await store.transaction(async (tx) => {
+    const [orders, stock, delayNotifications] = await Promise.all([
+      tx.list(),
+      tx.stock(),
+      tx.delayNotifications(),
+    ]);
+    return {
+      orders,
+      stock,
+      reply,
+      delays: {
+        thresholdMinutes,
+        overdueIds: collectOverdueOrders(orders, delayNotifications, {
+          thresholdMinutes,
+        }).map((e) => e.order.id),
+      },
+    };
+  });
   return Response.json(
     {
-      ...store.transaction(() => ({
-        orders: store.list(),
-        stock: store.stock(),
-        reply,
-        delays: {
-          thresholdMinutes,
-          overdueIds: overdueOrders(store, { thresholdMinutes }).map(
-            (e) => e.order.id,
-          ),
-        },
-      })),
+      ...snapshot,
       ai,
       voice: voiceStatus(root),
       staffAuth: {
@@ -147,14 +155,13 @@ function requireStaff(req: Request, root: string) {
   );
 }
 
-export function deskGet(req: Request, deps?: DeskDeps): Response {
+export async function deskGet(req: Request, deps?: DeskDeps): Promise<Response> {
   const root = projectRoot();
   if (!isAllowedRequest(req, root)) return new Response(null, { status: 403 });
   const denied = requireStaff(req, root);
   if (denied) return denied;
-  const store = openDemo(root);
-  try {
-    if (!Object.keys(store.stock()).length)
+  return withDemoStore(root, async (store) => {
+    if (!Object.keys(await store.stock()).length)
       return Response.json(
         {
           error:
@@ -163,9 +170,7 @@ export function deskGet(req: Request, deps?: DeskDeps): Response {
         { status: 503 },
       );
     return snapshotResponse(req, store, "", root, deps);
-  } finally {
-    store.db.close();
-  }
+  });
 }
 
 export async function deskPost(
@@ -184,9 +189,8 @@ export async function deskPost(
     );
 
   const input = parsed.data;
-  const store = openDemo(root);
-  try {
-    if (!Object.keys(store.stock()).length)
+  return withDemoStore(root, async (store) => {
+    if (!Object.keys(await store.stock()).length)
       return Response.json(
         {
           error:
@@ -200,11 +204,12 @@ export async function deskPost(
       const actor = "demo:" + input.contact;
       let extracted: Message | undefined;
       if (input.mode === "ai") {
-        const existing = store.db
-          .prepare("SELECT request FROM receipts WHERE actor=? AND event=?")
-          .get(actor, input.event);
+        const existing = await store.hasReceipt(actor, input.event);
         if (!existing) {
-          const orders = store.list(actor);
+          const [orders, stock] = await Promise.all([
+            store.list(actor),
+            store.stock(),
+          ]);
           const pending = orders.find((o) => o.status === "draft");
           const active = orders.find((o) => activeStatuses.includes(o.status));
           try {
@@ -212,7 +217,7 @@ export async function deskPost(
               text: input.text,
               pending,
               active,
-              menuNames: Object.keys(store.stock()),
+              menuNames: Object.keys(stock),
               root,
             });
           } catch (error) {
@@ -235,7 +240,7 @@ export async function deskPost(
           }
         }
       }
-      reply = customer(
+      reply = await customer(
         store,
         actor,
         input.event,
@@ -272,13 +277,13 @@ export async function deskPost(
         );
       }
     } else if (input.type === "staff") {
-      reply = staff(
+      reply = await staff(
         store,
         input.event,
         [input.command, input.id, "v" + input.revision].join(" "),
       );
       if (input.command === "paid" && reply.includes("Thank you for ordering")) {
-        const paidOrder = store.list().find((o) => o.id === input.id);
+        const paidOrder = (await store.list()).find((o) => o.id === input.id);
         if (paidOrder) {
           await notifyOrderPaid(store, paidOrder, {
             root,
@@ -287,14 +292,14 @@ export async function deskPost(
         }
       }
     } else if (input.type === "stock") {
-      reply = staff(
+      reply = await staff(
         store,
         input.event,
         "stock " + input.dish + " " + input.available,
         input.expected,
       );
     } else if (input.type === "menu") {
-      reply = addMenuItem(store, input.event, {
+      reply = await addMenuItem(store, input.event, {
         dish: input.dish,
         pricePaise: Math.round(input.price * 100),
         available: input.available,
@@ -311,7 +316,5 @@ export async function deskPost(
     }
 
     return snapshotResponse(req, store, reply, root, deps);
-  } finally {
-    store.db.close();
-  }
+  });
 }

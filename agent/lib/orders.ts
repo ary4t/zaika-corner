@@ -10,7 +10,7 @@ import {
   type Message,
   type Line,
 } from "./menu.ts";
-import { type Order, type Store, type Stock } from "./store.ts";
+import { type Order, type OrderStore, type Stock, type StoreTx } from "./store.ts";
 
 const active = ["confirmed", "cooking", "ready"];
 export function ticket(o: Order) {
@@ -106,12 +106,12 @@ function check(o: Order, stock: Stock, original?: Order) {
   }
   return { total, delta };
 }
-function quote(store: Store, o: Order, original?: Order) {
-  const result = check(o, store.stock(), original);
+async function quote(tx: StoreTx, o: Order, original?: Order) {
+  const result = check(o, await tx.stock(), original);
   const total = typeof result === "string" ? undefined : result.total;
   if (o.change && o.total !== total) o.change.approved = false;
   o.total = total;
-  store.save(o);
+  await tx.save(o);
   if (typeof result === "string") return result;
   const summary = o.change?.cancel ? "Cancel " + original?.id : ticket(o);
   if (o.change && !o.change.approved)
@@ -120,7 +120,7 @@ function quote(store: Store, o: Order, original?: Order) {
     summary + " — Confirm? Reply haan or confirm " + o.id + " v" + o.revision
   );
 }
-function confirm(store: Store, o: Order, original?: Order) {
+async function confirm(tx: StoreTx, o: Order, original?: Order) {
   if (
     o.change &&
     (!original ||
@@ -130,17 +130,14 @@ function confirm(store: Store, o: Order, original?: Order) {
     return "Order updated. Please request a fresh change.";
   if (o.change && !o.change.approved)
     return "Counter approval pending. Original order active hai.";
-  const result = check(o, store.stock(), original);
+  const result = check(o, await tx.stock(), original);
   if (typeof result === "string" || result.total !== o.total) {
     o.revision++;
     if (o.change) o.change.approved = false;
-    return quote(store, o, original);
+    return quote(tx, o, original);
   }
   for (const [dish, qty] of result.delta)
-    if (qty)
-      store.db
-        .prepare("UPDATE menu SET available=available-? WHERE dish=?")
-        .run(qty, dish);
+    if (qty) await tx.deductStock(dish, qty);
   if (original) {
     original.decision =
       original.paid && original.total !== o.total
@@ -152,12 +149,12 @@ function confirm(store: Store, o: Order, original?: Order) {
     if (original.total !== o.total) original.paid = false;
     original.total = o.total;
     original.revision++;
-    store.save(original);
-    store.db.prepare("DELETE FROM orders WHERE id=?").run(o.id);
+    await tx.save(original);
+    await tx.deleteOrder(o.id);
     return ticket(original);
   }
   o.status = "confirmed";
-  store.save(o);
+  await tx.save(o);
   return ticket(o);
 }
 function draft(owner: string, channel: string, fields: Details): Order {
@@ -171,84 +168,84 @@ function draft(owner: string, channel: string, fields: Details): Order {
     updated: "",
   };
 }
-export function customer(
-  store: Store,
+export async function customer(
+  store: OrderStore,
   owner: string,
   event: string,
   text: string,
   channel = "WhatsApp",
   extracted?: Message,
-) {
-  return store.receive(owner, event, JSON.stringify([channel, text]), () => {
-    const value = text.trim().toLowerCase();
-    const stock = store.stock();
-    const menuNames = Object.keys(stock);
-    if (!menuNames.length) return "Run npm run demo:reset first.";
-    if (value === "menu")
-      return menuNames
-        .map(
-          (d) =>
-            d + " ₹" + stock[d].price / 100 + " (" + stock[d].available + ")",
-        )
-        .join("\n");
-    const orders = store.list(owner);
-    const pending = orders.find((o) => o.status === "draft");
-    const ref = text.match(/\bZK-[a-f0-9]+\b/i)?.[0].toUpperCase();
-    const selected = ref ? orders.find((o) => o.id === ref) : undefined;
-    const missing =
-      "Is number se order match nahi hua. Order ID bhejiye ya counter se check karwa lijiye.";
-    if (ref && !selected) return missing;
-    const accepted = orders.filter((o) => active.includes(o.status));
-    const current =
-      selected ?? (accepted.length === 1 ? accepted[0] : undefined);
-    if (
-      /^(haan|yes|confirm|haan confirm|confirm kar do|haan,? confirm kar do)[.!]?$/i.test(
-        value,
-      ) ||
-      /^confirm zk-[a-f0-9]+ v\d+$/.test(value)
-    ) {
-      if (!pending)
-        return selected
-          ? ticket(selected)
-          : orders[0]
-            ? ticket(orders[0])
-            : missing;
-      const token = pending.id + " v" + pending.revision;
-      if (ref && !value.endsWith(token.toLowerCase()))
-        return "Stale quote. Please review the latest summary.";
-      const previous = store.db
-        .prepare(
-          "SELECT reply FROM receipts WHERE actor=? ORDER BY rowid DESC LIMIT 1",
-        )
-        .get(owner);
-      if (!ref && !String(previous?.reply).includes("confirm " + token)) {
-        return quote(
-          store,
+): Promise<string> {
+  return store.receive(
+    owner,
+    event,
+    JSON.stringify([channel, text]),
+    async (tx) => {
+      const value = text.trim().toLowerCase();
+      const stock = await tx.stock();
+      const menuNames = Object.keys(stock);
+      if (!menuNames.length) return "Run npm run demo:reset first.";
+      if (value === "menu")
+        return menuNames
+          .map(
+            (d) =>
+              d + " ₹" + stock[d].price / 100 + " (" + stock[d].available + ")",
+          )
+          .join("\n");
+      const orders = await tx.list(owner);
+      const pending = orders.find((o) => o.status === "draft");
+      const ref = text.match(/\bZK-[a-f0-9]+\b/i)?.[0].toUpperCase();
+      const selected = ref ? orders.find((o) => o.id === ref) : undefined;
+      const missing =
+        "Is number se order match nahi hua. Order ID bhejiye ya counter se check karwa lijiye.";
+      if (ref && !selected) return missing;
+      const accepted = orders.filter((o) => active.includes(o.status));
+      const current =
+        selected ?? (accepted.length === 1 ? accepted[0] : undefined);
+      if (
+        /^(haan|yes|confirm|haan confirm|confirm kar do|haan,? confirm kar do)[.!]?$/i.test(
+          value,
+        ) ||
+        /^confirm zk-[a-f0-9]+ v\d+$/.test(value)
+      ) {
+        if (!pending)
+          return selected
+            ? ticket(selected)
+            : orders[0]
+              ? ticket(orders[0])
+              : missing;
+        const token = pending.id + " v" + pending.revision;
+        if (ref && !value.endsWith(token.toLowerCase()))
+          return "Stale quote. Please review the latest summary.";
+        const previousReply = await tx.latestReceiptReply(owner);
+        if (!ref && !String(previousReply).includes("confirm " + token)) {
+          return quote(
+            tx,
+            pending,
+            orders.find((o) => o.id === pending.change?.target),
+          );
+        }
+        return confirm(
+          tx,
           pending,
           orders.find((o) => o.id === pending.change?.target),
         );
       }
-      return confirm(
-        store,
-        pending,
-        orders.find((o) => o.id === pending.change?.target),
-      );
-    }
-    if (/status|kahan|where|kahaan/.test(value)) {
-      if (pending?.change && !ref)
-        return quote(
-          store,
-          pending,
-          orders.find((o) => o.id === pending.change?.target),
-        );
-      if (current) return ticket(current);
-      if (accepted.length > 1) return "Kaunsa order? Order ID bhejiye.";
-      return pending ? ticket(pending) : missing;
-    }
-    if (value === "discard" && pending) {
-      store.db.prepare("DELETE FROM orders WHERE id=?").run(pending.id);
-      return "Draft discarded. Existing tickets unchanged.";
-    }
+      if (/status|kahan|where|kahaan/.test(value)) {
+        if (pending?.change && !ref)
+          return quote(
+            tx,
+            pending,
+            orders.find((o) => o.id === pending.change?.target),
+          );
+        if (current) return ticket(current);
+        if (accepted.length > 1) return "Kaunsa order? Order ID bhejiye.";
+        return pending ? ticket(pending) : missing;
+      }
+      if (value === "discard" && pending) {
+        await tx.deleteOrder(pending.id);
+        return "Draft discarded. Existing tickets unchanged.";
+      }
     if (pending?.change)
       return "Change pending. Check status or discard this request first.";
     let fields: Message;
@@ -304,7 +301,7 @@ export function customer(
         cancel,
         approved: false,
       };
-      return quote(store, proposal, current);
+      return quote(tx, proposal, current);
     }
     if (/same as|usual|last time/.test(value)) {
       if (pending) return "Finish or discard the current draft first.";
@@ -313,7 +310,7 @@ export function customer(
       );
       if (!last) return "Pichhla order nahi mila. Items aur quantity bhejiye.";
       return quote(
-        store,
+        tx,
         draft(owner, channel, {
           lines: last.lines,
           mode: last.mode,
@@ -352,6 +349,6 @@ export function customer(
       : draft(owner, channel, updates);
     if (lines) o.lines = lines;
     if (o.mode === "pickup") delete o.address;
-    return quote(store, o);
+    return quote(tx, o);
   });
 }
