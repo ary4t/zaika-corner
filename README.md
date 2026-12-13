@@ -4,6 +4,14 @@ A local [eve](https://github.com/vercel/eve) agent for a takeaway counter in Luc
 
 The demo uses fictional contacts, prices, messages and a supplied voice-note transcript. It runs on one machine. WhatsApp webhooks and audio transcription are optional integrations. Live phone calls and payment-provider verification are outside this build.
 
+## Try the WhatsApp & Order Desk Demo
+
+- **WhatsApp Business test number:** **`+1 (555) 633-0345`** ([wa.me/15556330345](https://wa.me/15556330345))  
+  Send a Hinglish/English order or voice note (e.g., `2 chicken biryani aur 4 roti pickup 8:45 pm`, then reply `haan`; or send `1 pizza pickup` to see out-of-menu rejection). When staff click **Mark paid** in **Kitchen**, the customer receives an automatic thank-you message.  
+  *(Note: Live replies from Meta's Cloud API test number require an active HTTPS webhook tunnel and the sender's phone number added to the Meta app's test recipient list, or `ZAIKA_WHATSAPP_*` configured in your own `.env.local`. Otherwise, use the instant local dashboard or Friday replay below with zero credentials.)*
+- **Local dashboard (no setup/keys needed):** `npm ci && npm run demo:reset && npm run web` → open [http://127.0.0.1:3000](http://127.0.0.1:3000) to simulate WhatsApp, Phone, and Transcript orders, manage Kitchen tickets, add dishes or update portions on **Stock**, and test **Mark paid**.
+- **8-event Friday rush replay (in memory):** `npm run replay`
+
 ## Open the cashier dashboard
 
 Use Node.js 24.12.0 and npm from the project root. Run `npm ci` to install the locked dependencies. On a fresh project, run `npm run demo:reset` once to seed the disposable sample database. Running reset again clears the saved demo orders.
