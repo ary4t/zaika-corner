@@ -552,6 +552,14 @@ textarea {
 .board .response {
   margin-bottom: 20px;
 }
+.copilot-reply {
+  display: grid;
+  gap: 10px;
+  padding: 12px;
+  background: #dde6ff;
+  border-radius: 6px;
+  overflow-wrap: anywhere;
+}
 .alert {
   background: #ffcb95;
   text-align: center;

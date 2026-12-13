@@ -80,7 +80,7 @@ function sanitizeExtracted(raw: Message): Message | undefined {
   return message.parse(cleaned);
 }
 
-function isTimeoutError(error: unknown): boolean {
+export function isTimeoutError(error: unknown): boolean {
   const seen = new Set<unknown>();
   let current: unknown = error;
   while (current && !seen.has(current)) {

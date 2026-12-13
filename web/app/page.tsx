@@ -17,6 +17,10 @@ import {
   Phone,
 } from "lucide-react";
 import Home from "../components/Home";
+import type {
+  CopilotProposal,
+  CopilotResult,
+} from "../../agent/lib/copilot.ts";
 import type { Order, Stock } from "../../agent/lib/store.ts";
 import { formatContactDisplay, rawContact } from "../lib/contact.ts";
 
@@ -32,6 +36,7 @@ type Snapshot = {
   orders: Order[];
   stock: Stock;
   reply: string;
+  copilot?: CopilotResult;
   ai?: AiInfo;
   delays?: {
     thresholdMinutes: number;
@@ -90,11 +95,15 @@ export default function Page() {
   const retry = useRef({ payload: "", event: "" });
   const [staffLocked, setStaffLocked] = useState(false);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [copilotPrompt, setCopilotPrompt] = useState("");
+  const [copilotState, setCopilotState] = useState<CopilotResult | null>(null);
   function lockDesk() {
     sequence.current++;
     setStaffToken("");
     setExtractionMode("offline");
     setConfirmDeleteId(null);
+    setCopilotPrompt("");
+    setCopilotState(null);
     dialog.current?.close();
     setData(undefined);
     setInput(initial);
@@ -249,6 +258,33 @@ export default function Page() {
   async function checkKitchenDelays() {
     const result = await submit({ type: "delays" });
     if (result) setNotice(result.reply);
+  }
+  async function askCopilot(promptText: string) {
+    const trimmed = promptText.trim();
+    if (!trimmed) return;
+    const mode = data?.ai?.configured ? extractionMode : "offline";
+    const result = await submit({
+      type: "copilot",
+      prompt: trimmed,
+      mode,
+    });
+    if (result) {
+      setCopilotState(
+        result.copilot ?? {
+          answer: result.reply,
+          proposals: [],
+          mode,
+        },
+      );
+      setCopilotPrompt("");
+    }
+  }
+  async function applyProposal(proposal: CopilotProposal) {
+    const result = await submit(proposal.payload);
+    if (result) {
+      setNotice(result.reply);
+      setCopilotState(null);
+    }
   }
   async function act(o: Order, command: string) {
     const result = await submit({
@@ -406,7 +442,127 @@ export default function Page() {
           )}
           {staffLocked ? null : !data ? (
             <p>{error ? "Check the local server." : "Loading…"}</p>
-          ) : section === "stock" ? (
+          ) : (
+            <>
+              <section
+                className="mode-box mb-6"
+                aria-label="Kitchen and cashier copilot"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="inline-flex items-center gap-1.5 font-bold">
+                      <Sparkles size={16} />
+                      Staff Copilot
+                    </span>
+                    <span
+                      className={
+                        "tag " + (activeMode === "ai" ? "confirmed" : "")
+                      }
+                    >
+                      {activeMode === "ai" ? "Groq AI" : "Offline"}
+                    </span>
+                  </div>
+                  <div className="mode-switch">
+                    <button
+                      type="button"
+                      disabled={busy}
+                      aria-pressed={activeMode === "offline"}
+                      onClick={() => setExtractionMode("offline")}
+                    >
+                      Offline
+                    </button>
+                    <button
+                      type="button"
+                      disabled={busy || !aiConfigured}
+                      aria-pressed={activeMode === "ai"}
+                      onClick={() => setExtractionMode("ai")}
+                    >
+                      Groq
+                    </button>
+                  </div>
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  {[
+                    "Shift summary",
+                    "Unpaid orders",
+                    "Low stock",
+                    "Check delays",
+                  ].map((quick) => (
+                    <button
+                      key={quick}
+                      type="button"
+                      className="link text-sm"
+                      disabled={busy || !!error || staffLocked}
+                      onClick={() => askCopilot(quick)}
+                    >
+                      {quick}
+                    </button>
+                  ))}
+                </div>
+                <form
+                  className="flex flex-wrap gap-2 items-center"
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    askCopilot(copilotPrompt);
+                  }}
+                >
+                  <input
+                    type="text"
+                    className="flex-1 min-w-[220px] !mt-0"
+                    maxLength={600}
+                    aria-label="Ask staff copilot"
+                    placeholder="Ask sales, unpaid ₹, overdue tickets, or 'set chicken seekh stock 10'"
+                    disabled={busy || !!error || staffLocked}
+                    value={copilotPrompt}
+                    onChange={(e) => setCopilotPrompt(e.target.value)}
+                  />
+                  <button
+                    type="submit"
+                    className="btn blue"
+                    disabled={
+                      busy || !!error || staffLocked || !copilotPrompt.trim()
+                    }
+                  >
+                    <Send size={15} />
+                    Ask
+                  </button>
+                </form>
+                {copilotState && (
+                  <div
+                    role="status"
+                    aria-live="polite"
+                    className="copilot-reply"
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <span>{copilotState.answer}</span>
+                      <button
+                        type="button"
+                        aria-label="Clear copilot response"
+                        onClick={() => setCopilotState(null)}
+                      >
+                        <X size={16} />
+                      </button>
+                    </div>
+                    {copilotState.proposals.length > 0 && (
+                      <div className="flex flex-wrap gap-2">
+                        {copilotState.proposals.map((p) => (
+                          <button
+                            key={p.id}
+                            type="button"
+                            className="btn yellow"
+                            disabled={busy || !!error || staffLocked}
+                            onClick={() => applyProposal(p)}
+                          >
+                            <Check size={15} />
+                            {p.label}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </section>
+              {section === "stock" ? (
             <>
               <form
                 className="card mb-6"
@@ -792,6 +948,8 @@ export default function Page() {
                   })}
                 </div>
               )}
+            </>
+          )}
             </>
           )}
         </main>

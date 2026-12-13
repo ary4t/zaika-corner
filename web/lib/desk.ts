@@ -6,6 +6,10 @@ import {
   staffAuthConfig,
 } from "../../agent/lib/auth.ts";
 import {
+  runStaffCopilot,
+  type CopilotResult,
+} from "../../agent/lib/copilot.ts";
+import {
   checkDelays,
   collectOverdueOrders,
   delayThresholdMinutes,
@@ -86,10 +90,17 @@ export const action = z.discriminatedUnion("type", [
     thresholdMinutes: z.number().int().positive().max(240).optional(),
     recipient: z.string().trim().min(1).max(80).optional(),
   }),
+  z.object({
+    type: z.literal("copilot"),
+    event,
+    prompt: z.string().trim().min(1).max(600),
+    mode: z.enum(["offline", "ai"]).optional(),
+  }),
 ]);
 
 export type DeskDeps = {
   extract?: typeof extractOrder;
+  copilot?: typeof runStaffCopilot;
   ai?: () => { configured: boolean; model: string };
   transcriber?: Transcriber;
   sendDelayNotice?: DelaySender;
@@ -110,6 +121,7 @@ async function snapshotResponse(
   reply: string,
   root: string,
   deps?: DeskDeps,
+  copilot?: CopilotResult,
 ) {
   const ai = getAiInfo(root, deps);
   const thresholdMinutes = delayThresholdMinutes(root);
@@ -136,6 +148,7 @@ async function snapshotResponse(
   return Response.json(
     {
       ...snapshot,
+      ...(copilot ? { copilot } : {}),
       ai,
       voice: voiceStatus(root),
       staffAuth: {
@@ -201,6 +214,7 @@ export async function deskPost(
       );
 
     let reply = "";
+    let copilot: CopilotResult | undefined;
     if (input.type === "message") {
       const actor = "demo:" + input.contact;
       let extracted: Message | undefined;
@@ -316,8 +330,38 @@ export async function deskPost(
       reply = result.sent.length
         ? `${deps?.sendDelayNotice ? "Sent" : "Recorded"} ${result.sent.length} delay notice(s): ${result.sent.map((n) => n.orderId).join(", ")}`
         : `No new overdue cooking tickets (>= ${result.thresholdMinutes} min).`;
+    } else if (input.type === "copilot") {
+      const [orders, stock, delayNotifications] = await store.transaction(
+        async (tx) =>
+          Promise.all([tx.list(), tx.stock(), tx.delayNotifications()]),
+      );
+      try {
+        copilot = await (deps?.copilot ?? runStaffCopilot)({
+          prompt: input.prompt,
+          orders,
+          stock,
+          delayNotifications,
+          mode: input.mode ?? "offline",
+          root,
+        });
+        reply = copilot.answer;
+      } catch (error) {
+        if (error instanceof ExtractionError) {
+          const status =
+            error.kind === "unconfigured"
+              ? 400
+              : error.kind === "timeout"
+                ? 504
+                : 502;
+          return Response.json({ error: error.message }, { status });
+        }
+        return Response.json(
+          { error: "Staff copilot failed to respond. Retry in Offline mode." },
+          { status: 502 },
+        );
+      }
     }
 
-    return snapshotResponse(req, store, reply, root, deps);
+    return snapshotResponse(req, store, reply, root, deps, copilot);
   });
 }
