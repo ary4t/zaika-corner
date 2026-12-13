@@ -6,9 +6,11 @@ The demo uses fictional contacts, prices, messages and a supplied voice-note tra
 
 ## Try the WhatsApp & Order Desk Demo
 
+- **Live Web App (Vercel + Supabase Postgres):** [zaika-corner-pink.vercel.app](https://zaika-corner-pink.vercel.app/)  
+  Sign in with the demo staff passcode provided in the submission notes (configured as `ZAIKA_STAFF_TOKEN` on the server) to view **Overview**, **Order desk**, **Kitchen**, and **Stock**.
 - **WhatsApp Business test number:** **`+1 (555) 633-0345`** ([wa.me/15556330345](https://wa.me/15556330345))  
   Send a Hinglish/English order or voice note (e.g., `2 chicken biryani aur 4 roti pickup 8:45 pm`, then reply `haan`; or send `1 pizza pickup` to see out-of-menu rejection). When staff click **Mark paid** in **Kitchen**, the customer receives an automatic thank-you message.  
-  *(Note: Live replies from Meta's Cloud API test number require an active HTTPS webhook tunnel and the sender's phone number added to the Meta app's test recipient list, or `ZAIKA_WHATSAPP_*` configured in your own `.env.local`. Otherwise, use the instant local dashboard or Friday replay below with zero credentials.)*
+  *(Note: Live replies from Meta's Cloud API test number require the sender's phone number to be registered in the Meta app's test recipient list and an active webhook deployment such as Vercel or an HTTPS tunnel. Otherwise, use the instant local dashboard or Friday replay below with zero credentials.)*
 - **Local dashboard (no setup/keys needed):** `npm ci && npm run demo:reset && npm run web` → open [http://127.0.0.1:3000](http://127.0.0.1:3000) to simulate WhatsApp, Phone, and Transcript orders, manage Kitchen tickets, add dishes or update portions on **Stock**, and test **Mark paid**.
 - **8-event Friday rush replay (in memory):** `npm run replay`
 - **GitHub Repository:** [ary4t/zaika-corner](https://github.com/ary4t/zaika-corner)
@@ -211,7 +213,7 @@ Kitchen → Check delays records an alert once per overdue cooking ticket, even 
 
 ### Simulated vs. live checks
 
-- **Simulated checks:** `npm test` (26 tests), `npm run replay`, `npm run check`, and `npm run web:build` verify the order service, AI extraction (`MockLanguageModelV4`), webhook signatures & delivery deduplication, staff token auth, voice-note transcription/missing-quantity guards, delay persistence across restarts, dynamic menu creation, out-of-menu rejection, paid thank-you replies, and dashboard accessibility markup locally without live credentials.
+- **Simulated checks:** `npm test` (26 local SQLite tests passing, plus 1 optional `PostgresStore` test skipped unless `TEST_DATABASE_URL` is set), `npm run replay`, `npm run check`, and `npm run web:build` verify the order service, AI extraction (`MockLanguageModelV4`), webhook signatures & delivery deduplication, staff token auth, voice-note transcription/missing-quantity guards, delay persistence across restarts, dynamic menu creation, out-of-menu rejection, paid thank-you replies, and dashboard accessibility markup locally without live credentials.
 - **Live checks & known limitations:** Groq text extraction, Groq audio transcription, and WhatsApp Cloud delivery require external credentials. Use the Meta test business number and registered test recipients for the no-payment WhatsApp demo. The `eve` CLI (`npm run eval`, `npm run offline`, `npm run dev`, `npx eve build`) requires Node.js `>=24`.
 
 Node 24.12 may print an experimental SQLite warning.
