@@ -2,7 +2,7 @@
 
 A local [eve](https://github.com/vercel/eve) agent for a takeaway counter in Lucknow. It turns WhatsApp-style messages and typed phone notes into numbered kitchen tickets. Customers review a quote before stock is reserved. A cashier reviews changes to accepted orders, including cancellations after cooking starts.
 
-The demo uses fictional contacts, prices, messages and a supplied voice-note transcript. It runs on one machine. WhatsApp delivery, telephony, audio transcription and payment-provider verification are outside this build.
+The demo uses fictional contacts, prices, messages and a supplied voice-note transcript. It runs on one machine. WhatsApp webhooks and audio transcription are optional integrations. Live phone calls and payment-provider verification are outside this build.
 
 ## Open the cashier dashboard
 
@@ -127,16 +127,22 @@ Keep all secrets in a private `.env.local` on the server. Without these variable
 | `GROQ_API_KEY` | Enables Groq text extraction and Whisper audio transcription. |
 | `ZAIKA_AI_MODEL` | Optional Groq language model override (default `openai/gpt-oss-20b`). |
 | `ZAIKA_TRANSCRIPTION_MODEL` | Optional Groq transcription model override (default `whisper-large-v3-turbo`). |
-| `ZAIKA_STAFF_TOKEN` | Requires staff authentication (`HttpOnly` cookie via `/api/staff/session` or Bearer token) for `staff`, `stock`, and `delays` actions. |
+| `ZAIKA_STAFF_TOKEN` | Requires staff authentication (`HttpOnly` cookie via `/api/staff/session` or Bearer token) for every dashboard read and write, including messages and voice. The CLI assumes a trusted local operator. |
 | `ZAIKA_ALLOW_REMOTE` | Set to `1` only when exposing the console beyond loopback (requires `ZAIKA_STAFF_TOKEN`). |
 | `ZAIKA_WHATSAPP_APP_SECRET` | Verifies `X-Hub-Signature-256` HMAC signatures on `POST /api/whatsapp`. |
 | `ZAIKA_WHATSAPP_VERIFY_TOKEN` | Verifies Meta webhook setup challenges on `GET /api/whatsapp`. |
 | `ZAIKA_WHATSAPP_TOKEN` / `ZAIKA_WHATSAPP_PHONE_ID` | Optional outbound WhatsApp Cloud API credentials; replies are also logged in SQLite `outbound_messages`. |
 | `ZAIKA_DELAY_MINUTES` | Minutes after `cooking` starts before a ticket is marked overdue (default `25`). |
 
+### Local data and alerts
+
+Use fictional data. The local SQLite file holds contact identifiers, delivery addresses, order notes, payment flags, request receipts, outbound replies and delay records. The dashboard omits outbound logs and alert bodies. The CLI prints order details. Keep database files, terminal output and webhook URLs containing verification tokens private. Use `npm run demo:reset` only on disposable data to clear the demo tables and reseed the menu.
+
+Kitchen → Check delays records an alert once per overdue cooking ticket, even after a restart. It does not send a customer message. The Transcript channel accepts typed text. The desk API also accepts audio via `audioBase64` for server-side transcription. WhatsApp currently handles text messages.
+
 ### Simulated vs. live checks
 
-- **Simulated checks:** `npm test` (21 tests), `npm run replay`, `npm run check`, and `npm run web:build` verify the order service, AI extraction (`MockLanguageModelV4`), webhook signatures & delivery deduplication, staff token auth, voice-note transcription/missing-quantity guards, delay persistence across restarts, and dashboard markup/a11y rules locally without live credentials.
+- **Simulated checks:** `npm test` (22 tests), `npm run replay`, `npm run check`, and `npm run web:build` verify the order service, AI extraction (`MockLanguageModelV4`), webhook signatures & delivery deduplication, staff token auth, voice-note transcription/missing-quantity guards, delay persistence across restarts, and dashboard accessibility markup locally without live credentials.
 - **Live checks & known limitations:** Groq text extraction, Groq audio transcription, and WhatsApp Cloud delivery require external credentials. Use the Meta test business number and registered test recipients for the no-payment WhatsApp demo. The `eve` CLI (`npm run eval`, `npm run offline`, `npm run dev`, `npx eve build`) requires Node.js `>=24`.
 
 Node 24.12 may print an experimental SQLite warning.

@@ -15,11 +15,7 @@ import {
   BellRing,
 } from "lucide-react";
 import Home from "../components/Home";
-import type {
-  DelayNotification,
-  Order,
-  Stock,
-} from "../../agent/lib/store.ts";
+import type { Order, Stock } from "../../agent/lib/store.ts";
 
 const sections = {
   home: "Overview",
@@ -37,7 +33,6 @@ type Snapshot = {
   delays?: {
     thresholdMinutes: number;
     overdueIds: string[];
-    notifications: DelayNotification[];
   };
   staffAuth?: {
     required: boolean;
@@ -86,20 +81,41 @@ export default function Page() {
   const [search, setSearch] = useState("");
   const [input, setInput] = useState(initial);
   const [extractionMode, setExtractionMode] =
-    useState<ExtractionMode>("ai");
+    useState<ExtractionMode>("offline");
   const [staffToken, setStaffToken] = useState("");
   const [conversation, setConversation] = useState<string[]>([]);
   const dialog = useRef<HTMLDialogElement>(null);
   const opener = useRef<HTMLElement | null>(null);
   const sequence = useRef(0);
   const retry = useRef({ payload: "", event: "" });
+  const [staffLocked, setStaffLocked] = useState(false);
+  function lockDesk() {
+    sequence.current++;
+    setStaffToken("");
+    setExtractionMode("offline");
+    dialog.current?.close();
+    setData(undefined);
+    setInput(initial);
+    setConversation([]);
+    setSearch("");
+    setNotice("");
+    setError("");
+    setStaffLocked(true);
+    retry.current = { payload: "", event: "" };
+  }
   async function refresh() {
     const id = ++sequence.current;
     try {
       const response = await fetch("/api/desk", { cache: "no-store" });
       const result = await response.json();
       if (id !== sequence.current) return;
+      if (result.staffAuth?.authenticated === false) {
+        if (!staffLocked) lockDesk();
+        setError(response.status === 401 ? "" : result.error);
+        return;
+      }
       if (!response.ok) throw Error(result.error);
+      setStaffLocked(false);
       setData(result);
       setError("");
     } catch (e) {
@@ -127,7 +143,7 @@ export default function Page() {
       if (!document.hidden) refresh();
     }, 4000);
     return () => clearInterval(interval);
-  }, [busy]);
+  }, [busy, staffLocked]);
   async function submit(payload: object) {
     if (busy) return;
     setBusy(true);
@@ -143,6 +159,11 @@ export default function Page() {
         body: JSON.stringify({ ...payload, event: retry.current.event }),
       });
       const result = await res.json();
+      if (result.staffAuth?.authenticated === false) {
+        lockDesk();
+        setNotice(result.error);
+        return;
+      }
       if (!res.ok) throw Error(result.error);
       setData(result);
       setError("");
@@ -158,6 +179,7 @@ export default function Page() {
     }
   }
   function open(values: Partial<Input> = {}) {
+    if (!data || staffLocked) return;
     opener.current =
       document.activeElement instanceof HTMLElement
         ? document.activeElement
@@ -197,6 +219,7 @@ export default function Page() {
       const body = await res.json();
       if (!res.ok) throw Error(body.error);
       setStaffToken("");
+      if (location.hash === "" || location.hash === "#home") location.hash = "desk";
       setNotice("Staff session active.");
       await refresh();
     } catch (e) {
@@ -208,10 +231,14 @@ export default function Page() {
   async function signOutStaff() {
     if (busy) return;
     setBusy(true);
+    sequence.current++;
     try {
-      await fetch("/api/staff/session", { method: "DELETE" });
+      const response = await fetch("/api/staff/session", { method: "DELETE" });
+      if (!response.ok) throw Error();
+      lockDesk();
       setNotice("Staff session signed out.");
-      await refresh();
+    } catch {
+      setNotice("Sign-out failed. Please retry before leaving the desk.");
     } finally {
       setBusy(false);
     }
@@ -255,9 +282,6 @@ export default function Page() {
   );
   const aiConfigured = Boolean(data?.ai?.configured);
   const activeMode: ExtractionMode = aiConfigured ? extractionMode : "offline";
-  const staffLocked = Boolean(
-    data?.staffAuth?.required && !data?.staffAuth?.authenticated,
-  );
   const overdueSet = new Set(data?.delays?.overdueIds ?? []);
   const current = pending ?? active;
   return (
@@ -282,7 +306,7 @@ export default function Page() {
               </a>
             ))}
           </nav>
-          <button className="btn yellow" onClick={() => open()}>
+          <button className="btn yellow" disabled={!data || staffLocked} onClick={() => open()}>
             <Plus size={18} />
             New order
           </button>
@@ -294,7 +318,7 @@ export default function Page() {
           <button onClick={refresh}>Retry</button>
         </div>
       )}
-      {section === "home" ? (
+      {section === "home" && !staffLocked ? (
         <Home
           start={(text, phone) =>
             open({
@@ -314,7 +338,7 @@ export default function Page() {
             </button>
           </div>
           <h1>
-            {sections[section]}
+            {staffLocked ? "Staff sign-in" : sections[section]}
             <span>.</span>
           </h1>
           {notice && (
@@ -325,7 +349,7 @@ export default function Page() {
               </button>
             </div>
           )}
-          {data?.staffAuth?.required && (
+          {(staffLocked || data?.staffAuth?.required) && (
             <div className="mode-box mb-5">
               {staffLocked ? (
                 <form
@@ -367,7 +391,7 @@ export default function Page() {
               )}
             </div>
           )}
-          {!data ? (
+          {staffLocked ? null : !data ? (
             <p>{error ? "Check the local server." : "Loading…"}</p>
           ) : section === "stock" ? (
             <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-5">
@@ -397,7 +421,7 @@ export default function Page() {
                     </span>
                     {amount(item.price)}
                   </div>
-                  <h3 className="capitalize">{dish}</h3>
+                  <h2 className="capitalize">{dish}</h2>
                   <label>
                     Available portions
                     <input
@@ -468,11 +492,11 @@ export default function Page() {
               {!visible.length ? (
                 <div className="empty">
                   <ChefHat size={46} />
-                  <h3>
+                  <h2>
                     {filter === "Active" && !search
                       ? "No open tickets"
                       : "No matching tickets"}
-                  </h3>
+                  </h2>
                   {filter === "Active" && !search ? (
                     <button className="btn blue" onClick={() => open()}>
                       <Plus size={17} />
@@ -514,7 +538,7 @@ export default function Page() {
                             {overdueSet.has(o.id) && (
                               <span className="tag review">
                                 {o.delayNotifiedAt
-                                  ? "Delay notified"
+                                  ? "Delay recorded"
                                   : "Overdue"}
                               </span>
                             )}
@@ -523,7 +547,7 @@ export default function Page() {
                             {o.id} · v{o.revision}
                           </small>
                         </div>
-                        <h3>{name(o)}</h3>
+                        <h2>{name(o)}</h2>
                         <small>
                           {o.channel} · {o.mode ?? "Details pending"} {o.time} ·
                           Updated {timestamp(o.updated)}

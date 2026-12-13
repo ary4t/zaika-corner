@@ -113,9 +113,7 @@ function snapshotResponse(
           overdueIds: overdueOrders(store, { thresholdMinutes }).map(
             (e) => e.order.id,
           ),
-          notifications: store.delayNotifications(),
         },
-        outbound: store.outbound().slice(0, 10),
       })),
       ai,
       voice: voiceStatus(root),
@@ -128,9 +126,20 @@ function snapshotResponse(
   );
 }
 
+function requireStaff(req: Request, root: string) {
+  const auth = authorizeStaffRequest(req, root);
+  if (auth.ok) return;
+  return Response.json(
+    { error: auth.error, staffAuth: { required: true, authenticated: false } },
+    { status: auth.status, headers: { "Cache-Control": "no-store" } },
+  );
+}
+
 export function deskGet(req: Request, deps?: DeskDeps): Response {
   const root = projectRoot();
   if (!isAllowedRequest(req, root)) return new Response(null, { status: 403 });
+  const denied = requireStaff(req, root);
+  if (denied) return denied;
   const store = openDemo(root);
   try {
     if (!store.stock().roti)
@@ -153,6 +162,8 @@ export async function deskPost(
 ): Promise<Response> {
   const root = projectRoot();
   if (!isAllowedRequest(req, root)) return new Response(null, { status: 403 });
+  const denied = requireStaff(req, root);
+  if (denied) return denied;
   const parsed = action.safeParse(await req.json().catch(() => null));
   if (!parsed.success)
     return Response.json(
@@ -161,17 +172,6 @@ export async function deskPost(
     );
 
   const input = parsed.data;
-  if (
-    input.type === "staff" ||
-    input.type === "stock" ||
-    input.type === "delays"
-  ) {
-    const auth = authorizeStaffRequest(req, root);
-    if (!auth.ok) {
-      return Response.json({ error: auth.error }, { status: auth.status });
-    }
-  }
-
   const store = openDemo(root);
   try {
     if (!store.stock().roti)
@@ -278,7 +278,7 @@ export async function deskPost(
         sendNotice: deps?.sendDelayNotice,
       });
       reply = result.sent.length
-        ? `Sent ${result.sent.length} delay notice(s): ${result.sent.map((n) => n.orderId).join(", ")}`
+        ? `${deps?.sendDelayNotice ? "Sent" : "Recorded"} ${result.sent.length} delay notice(s): ${result.sent.map((n) => n.orderId).join(", ")}`
         : `No new overdue cooking tickets (>= ${result.thresholdMinutes} min).`;
     }
 

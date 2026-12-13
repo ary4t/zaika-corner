@@ -52,6 +52,8 @@ export function describe(lines: Line[]) {
 export function normalize(text: string) {
   return text
     .toLowerCase()
+    .replace(/\bpick[ -]up\b/g, "pickup")
+    .replace(/\b(0?[1-9]|1[0-2])\.([0-5]\d)(?=\s*(?:am|pm)\b)/g, "$1:$2")
     .replace(/\brotis\b/g, "roti")
     .replace(
       /\b(ek|teen|chaar|char|paanch)\b/g,

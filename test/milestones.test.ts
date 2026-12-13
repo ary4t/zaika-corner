@@ -209,9 +209,27 @@ test("staff authentication guards staff, stock, and delay actions without leakin
   const getJson = (await getRes.json()) as {
     staffAuth: { required: boolean; authenticated: boolean };
   };
+  assert.equal(getRes.status, 401);
+  assert.equal(getRes.headers.get("cache-control"), "no-store");
+  assert.deepEqual(Object.keys(getJson).sort(), ["error", "staffAuth"]);
   assert.equal(getJson.staffAuth.required, true);
   assert.equal(getJson.staffAuth.authenticated, false);
   assert.equal(JSON.stringify(getJson).includes("faizan-secret-token"), false);
+
+  for (const payload of [
+    { type: "message", contact: "A", channel: "Phone", text: "2 roti pickup" },
+    { type: "voice", contact: "A", transcript: "2 roti pickup" },
+    { type: "delays" },
+    { type: "staff", command: "paid", id: "ZK-1234", revision: 1 },
+  ]) {
+    const res = await deskPost(new Request(url, {
+      method: "POST", headers: baseHeaders,
+      body: JSON.stringify({ ...payload, event: crypto.randomUUID() }),
+    }));
+    assert.equal(res.status, 401);
+    assert.equal("orders" in await res.json(), false);
+  }
+  assert.equal(db.list("demo:A").length, 0);
 
   // Unauthenticated stock update must be rejected
   const unauthStock = await deskPost(
@@ -252,6 +270,9 @@ test("staff authentication guards staff, stock, and delay actions without leakin
   const cookie = goodLogin.headers.get("set-cookie")?.split(";")[0] ?? "";
   assert.match(cookie, /^zaika_staff=/);
 
+  const unlocked = deskGet(new Request(url, { headers: { ...baseHeaders, cookie } }));
+  assert.equal(unlocked.status, 200);
+  assert.equal("outbound" in await unlocked.json(), false);
   const authStock = await deskPost(
     new Request(url, {
       method: "POST",
@@ -275,6 +296,26 @@ test("staff authentication guards staff, stock, and delay actions without leakin
     }),
   );
   assert.match(logout.headers.get("set-cookie") ?? "", /Max-Age=0/);
+});
+
+test("remote desk fails closed when staff credentials are missing", async (t) => {
+  setupTempDesk(t);
+  const previous = { ...process.env };
+  t.after(() => {
+    for (const key of ["ZAIKA_ALLOW_REMOTE", "ZAIKA_STAFF_TOKEN"]) {
+      if (previous[key] === undefined) delete process.env[key];
+      else process.env[key] = previous[key];
+    }
+  });
+  process.env.ZAIKA_ALLOW_REMOTE = "1";
+  delete process.env.ZAIKA_STAFF_TOKEN;
+  const url = "https://counter.example/api/desk";
+  const headers = { host: "counter.example", "content-type": "application/json" };
+  const read = deskGet(new Request(url, { headers }));
+  assert.equal(read.status, 503);
+  assert.equal("orders" in await read.json(), false);
+  const write = await deskPost(new Request(url, { method: "POST", headers, body: "{}" }));
+  assert.equal(write.status, 503);
 });
 
 test("voice note workflow handles failed transcription, missing quantities, and distinct per-dish spice notes", async () => {
@@ -305,6 +346,19 @@ test("voice note workflow handles failed transcription, missing quantities, and 
   assert.equal(store.list("V1").length, 0);
   assert.equal(store.stock()["veg biryani"].available, 20);
   assert.equal(store.stock()["chicken biryani"].available, 20);
+
+  // Whisper can split "pickup" and use a period in a spoken time.
+  await processVoiceOrder(store, {
+    owner: "V2",
+    event: "1",
+    transcript:
+      "1 chicken biryani, no spice, 1 mutton biryani, normal. This is for pick up at 8.30 pm.",
+  });
+  const spoken = store.list("V2")[0];
+  assert.equal(spoken.mode, "pickup");
+  assert.equal(spoken.time, "8:30 pm");
+  assert.equal(spoken.total, 48000);
+  assert.deepEqual(spoken.lines?.map((line) => line.note), ["no spice", "normal"]);
 
   // Clear voice transcript with two dishes and different spice instructions
   const quoted = await processVoiceOrder(store, {

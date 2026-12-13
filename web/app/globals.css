@@ -55,6 +55,7 @@ nav,
 .btn,
 .filters,
 .response,
+.board h2,
 h3,
 .counter button {
   display: flex;
@@ -62,6 +63,7 @@ h3,
 }
 .bar,
 .filters,
+.board h2,
 h3,
 .response {
   justify-content: space-between;
@@ -367,6 +369,11 @@ h2 {
   margin-bottom: 30px;
   text-transform: uppercase;
 }
+.board h2 {
+  margin-bottom: 0;
+  text-transform: none;
+}
+.board h2,
 h3 {
   font-size: 30px;
 }

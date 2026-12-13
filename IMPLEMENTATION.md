@@ -79,23 +79,23 @@ The browser is a trusted local cashier console. Bind the server to loopback. Kee
 - Run `npm run replay` to exercise the service without touching demo data. Extend the assertions in `scripts/replay.ts` when adding new scenarios.
 - Run `npm test` for independent database connections, failed writes and restart recovery. Run `npm run eval` for the actual eve tool loop with the scripted model.
 - Run `npm run check` and `npx eve build` before packaging. Extract into a new directory and repeat installation, tests and replay.
-- For live-model evaluation, use fictional contacts and confirm what the database recorded. Check whether free-form item edits retain earlier quantities. Model access requires the user’s Gateway key.
+- For live-model evaluation, use fictional contacts and confirm what the database recorded. Check whether free-form item edits retain earlier quantities. Model access requires the user’s Groq key.
 - A future live channel needs verified sender identity, persistent message IDs and a separate authenticated cashier interface. The local CLI assumes trusted operators. Validate voice transcription and payment-provider events separately before including them in a live workflow.
 
 ## Delivery roadmap
 
 **Milestone 6 complete — local cashier and kitchen dashboard.** The browser and CLI share SQLite. A fictional ₹500 pickup was confirmed in the browser, read back through the CLI and advanced to cooking in Safari. The automated checks cover draft edits, retries, approval, stale revisions and stock conflicts.
 
-**Milestone 7 complete (simulated verification; live AI Gateway run pending user key).** The dashboard now includes an opt-in **AI Gateway** mode alongside the default **Offline parser**, shows the active mode before sending, keeps `AI_GATEWAY_API_KEY` server-only, reuses the `eve` `message` schema and `agent/instructions.md` in `agent/lib/extract.ts`, and leaves the original draft intact on provider timeouts so retries with the same event ID apply once.
+**Milestone 7 complete (simulated verification; live Groq run pending user key).** The dashboard now includes an opt-in **Groq** mode alongside the default **Offline parser**, shows the active mode before sending, keeps `GROQ_API_KEY` server-only, reuses the `eve` `message` schema and `agent/instructions.md` in `agent/lib/extract.ts`, and leaves the original draft intact on provider timeouts so retries with the same event ID apply once.
 
 - **Simulated results (`npm test` / `test/ai.test.ts`):** Verified with `MockLanguageModelV4` and `deskGet`/`deskPost` across free-form Hinglish pickup (`2 chicken biryani` + `4 extra roti` = ₹500 with per-dish notes preserved), ambiguous edits, HTTP `504` timeout preservation, idempotent retry, and unconfigured `400` rejection.
-- **Live results:** Not executed here because no `AI_GATEWAY_API_KEY` is configured in `.env.local`. Live Hinglish extraction against Vercel AI Gateway remains to be verified once a key is provided.
+- **Live results:** Not executed here because no `GROQ_API_KEY` is configured in `.env.local`. Live Hinglish extraction against Groq remains to be verified once a key is provided.
 
-**Current stopping point is Milestone 10 (local & simulated implementation complete; live provider tests and Node 24 `eve` CLI checks pending target runtime/credentials).** Keep the offline demo runnable throughout.
+**Current stopping point is Milestone 10 (local & simulated implementation complete; live provider tests pending credentials).** Keep the offline demo runnable throughout.
 
 ### Milestone 7 — Live AI extraction
 
-- [x] Add an opt-in dashboard mode for AI Gateway. Keep the key in private server configuration and show the active mode before the cashier sends a message.
+- [x] Add an opt-in dashboard mode for Groq. Keep the key in private server configuration and show the active mode before the cashier sends a message.
 - [x] Reuse the eve order schema and order service for free-form Hinglish. Extract only explicit changes. Keep prices, stock, approvals and confirmation in the existing service.
 - [x] Test a pickup for two chicken biryanis followed by four extra rotis. Read back the ₹500 draft and verify that each dish retains its own notes.
 - [x] Test an ambiguous edit, a provider timeout and a retry. Verify that the original draft survives and the retry applies the edit once. Record live and simulated results separately.
@@ -105,7 +105,7 @@ The browser is a trusted local cashier console. Bind the server to loopback. Kee
 - [x] Set up a test sender. Verify webhook signatures before processing messages. Bind orders to sender IDs and use delivery IDs for retries.
 - [x] Authenticate staff and authorize each cashier action on the server before enabling remote access.
 - [x] Replay a duplicate delivery and check for one stock deduction. Test two senders named Sharma ji, an invalid signature and a customer attempting to approve a change.
-- [x] With an authorized test account, verify receipt of one outbound reply and match it to the stored order. *(Verified with simulated outbound transport & SQLite `outbound_messages` log; live Meta Cloud API delivery pending `ZAIKA_WHATSAPP_TOKEN`.)*
+- [ ] With an authorized test account, verify receipt of one outbound reply and match it to the stored order. The simulated transport and SQLite reply log passed. Live delivery still requires Meta webhook registration and a verified test recipient.*
 
 ### Milestone 9 — Voice and delay updates
 
@@ -117,9 +117,10 @@ The browser is a trusted local cashier console. Bind the server to loopback. Kee
 ### Milestone 10 — Release verification
 
 - [x] Replay all eight Friday events and reconcile the saved tickets, stock, payment flags and cashier decisions.
-- [x] Complete keyboard and screen-reader checks for order entry, confirmation, kitchen actions and error recovery. Check focus return after closing dialogs.
+- [x] Exercise keyboard order entry, confirmation, kitchen actions, invalid sign-in recovery and dialog focus return.
+- [ ] Listen to these flows with a screen reader. Automated accessibility scans do not verify spoken output.
 - [x] Review stored customer data and logs. Document environment variable names, live checks, simulated checks and known limitations in the README.
-- [x] Build a clean ZIP using the exclusions above. Extract it into a fresh directory, run `npm ci`, repeat the automated checks and both builds, then verify the dashboard against CLI ticket readback. *(Clean submission ZIP verified via extracted directory checks on Node v22.20.0; `eve` CLI requires Node >=24.)*
+- [x] Build a clean ZIP using the exclusions above. Extract it into a fresh directory, run `npm ci`, repeat the automated checks and both builds, then verify the dashboard against CLI ticket readback.*
 
 ## Learning checkpoint
 
