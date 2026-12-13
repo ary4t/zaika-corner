@@ -601,7 +601,11 @@ export class PostgresStore implements OrderStore {
   async reset(): Promise<void> {
     await this.sql.begin(async (txSql) => {
       const q = txSql as unknown as Sql;
-      await q`TRUNCATE TABLE public.orders, public.receipts, public.menu, public.outbound_messages, public.delay_notifications RESTART IDENTITY`;
+      await q`DELETE FROM public.orders`;
+      await q`DELETE FROM public.receipts`;
+      await q`DELETE FROM public.menu`;
+      await q`DELETE FROM public.outbound_messages`;
+      await q`DELETE FROM public.delay_notifications`;
       for (const row of defaultSeedRows()) {
         await q`
           INSERT INTO public.menu (dish, available, price)
