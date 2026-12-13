@@ -4,11 +4,13 @@ import { createHmac } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { MockLanguageModelV4 } from "ai/test";
 import { checkDelays } from "../agent/lib/delays.ts";
 import { customer } from "../agent/lib/orders.ts";
 import { staff } from "../agent/lib/staff.ts";
 import { openDemo, Store, type Order } from "../agent/lib/store.ts";
 import { processVoiceOrder } from "../agent/lib/voice.ts";
+import { processWhatsAppWebhook } from "../agent/lib/whatsapp.ts";
 import { deskGet, deskPost } from "../web/lib/desk.ts";
 import { whatsappGet, whatsappPost } from "../web/lib/whatsapp.ts";
 import {
@@ -458,4 +460,142 @@ test("dashboard markup and styles include keyboard dialog focus return and acces
   assert.match(page, /aria-label="Refresh"/);
   assert.match(css, /min-height:\s*44px/);
   assert.match(css, /prefers-reduced-motion:\s*reduce/);
+});
+
+test("WhatsApp webhook handles voice notes and AI-extracted Hinglish messages", async () => {
+  const store = new Store(":memory:");
+  store.reset();
+  const secret = "wa-voice-secret";
+  const outbound: Array<{ recipient: string; body: string }> = [];
+
+  const languageModel = new MockLanguageModelV4({
+    doGenerate: async () => ({
+      content: [
+        {
+          type: "text" as const,
+          text: JSON.stringify({
+            lines: [
+              { dish: "veg biryani", qty: 1, note: "no spice" },
+              { dish: "chicken biryani", qty: 1, note: "normal" },
+            ],
+            mode: "pickup",
+            time: "9:00 pm",
+          }),
+        },
+      ],
+      finishReason: { unified: "stop" as const, raw: "stop" },
+      usage: {
+        inputTokens: { total: 5, noCache: 5, cacheRead: 0, cacheWrite: 0 },
+        outputTokens: { total: 5, text: 5, reasoning: 0 },
+      },
+      warnings: [],
+    }),
+  });
+
+  const audioBody = JSON.stringify({
+    entry: [
+      {
+        changes: [
+          {
+            value: {
+              messages: [
+                {
+                  id: "wamid.voice.1",
+                  from: "919811111111",
+                  type: "audio",
+                  audio: { id: "media-voice-1", mime_type: "audio/ogg" },
+                },
+              ],
+            },
+          },
+        ],
+      },
+    ],
+  });
+
+  // Failed media download replies cleanly without reserving stock
+  const failedVoice = await processWhatsAppWebhook(store, {
+    rawBody: audioBody,
+    signature: sign(audioBody, secret),
+    secret,
+    downloadMedia: async () => {
+      throw new Error("media 404");
+    },
+    sendOutbound: async (m) => {
+      outbound.push({ recipient: m.recipient, body: m.body });
+      return { status: "sent-test" };
+    },
+  });
+  assert.equal(failedVoice.ok, true);
+  if (failedVoice.ok) {
+    assert.match(failedVoice.processed[0].reply, /Voice note samajh nahi aaya/);
+  }
+  assert.equal(store.list("wa:919811111111").length, 0);
+
+  // Successful audio download + transcription + AI extraction
+  const voiceBody = JSON.stringify({
+    entry: [
+      {
+        changes: [
+          {
+            value: {
+              messages: [
+                {
+                  id: "wamid.voice.2",
+                  from: "919811111111",
+                  type: "audio",
+                  audio: { id: "media-voice-2", mime_type: "audio/ogg" },
+                },
+              ],
+            },
+          },
+        ],
+      },
+    ],
+  });
+  const okVoice = await processWhatsAppWebhook(store, {
+    rawBody: voiceBody,
+    signature: sign(voiceBody, secret),
+    secret,
+    downloadMedia: async () => Uint8Array.from([1, 2, 3]),
+    transcriber: async () =>
+      "Bhaiya ek veg biryani bina mirch aur ek chicken biryani normal pickup 9 baje",
+    languageModel,
+    sendOutbound: async (m) => {
+      outbound.push({ recipient: m.recipient, body: m.body });
+      return { status: "sent-test" };
+    },
+  });
+  assert.equal(okVoice.ok, true);
+  if (okVoice.ok) {
+    assert.match(okVoice.processed[0].reply, /₹380/);
+    assert.match(okVoice.processed[0].reply, /no spice/);
+  }
+
+  // Confirm over WhatsApp and verify saved notes and stock
+  const confirmBody = JSON.stringify({
+    senderId: "919811111111",
+    deliveryId: "wamid.voice.confirm",
+    text: "haan",
+  });
+  const confirmed = await processWhatsAppWebhook(store, {
+    rawBody: confirmBody,
+    signature: sign(confirmBody, secret),
+    secret,
+    languageModel,
+    sendOutbound: async (m) => {
+      outbound.push({ recipient: m.recipient, body: m.body });
+      return { status: "sent-test" };
+    },
+  });
+  assert.equal(confirmed.ok, true);
+  const saved = store.list("wa:919811111111")[0];
+  assert.equal(saved.status, "confirmed");
+  assert.deepEqual(saved.lines, [
+    { dish: "veg biryani", qty: 1, note: "no spice" },
+    { dish: "chicken biryani", qty: 1, note: "normal" },
+  ]);
+  assert.equal(store.stock()["veg biryani"].available, 19);
+  assert.equal(store.stock()["chicken biryani"].available, 19);
+  store.db.close();
 });
