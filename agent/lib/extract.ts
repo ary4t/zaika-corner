@@ -10,7 +10,7 @@ import {
   names,
   type Message,
 } from "./menu.ts";
-import type { Order } from "./store.ts";
+import type { Order, Stock } from "./store.ts";
 
 const DEFAULT_MODEL = "openai/gpt-oss-20b";
 const DEFAULT_TIMEOUT_MS = 12_000;
@@ -66,12 +66,16 @@ function loadInstructions(root: string): string {
 
 function sanitizeExtracted(raw: Message): Message | undefined {
   const cleaned: Record<string, unknown> = {};
+  if (raw.intent && raw.intent !== "order") cleaned.intent = raw.intent;
+  if (raw.answer !== undefined) cleaned.answer = raw.answer;
+  if (raw.replaceTarget !== undefined) cleaned.replaceTarget = raw.replaceTarget;
   if (raw.lines && raw.lines.length > 0) cleaned.lines = raw.lines;
   if (raw.mode !== undefined) cleaned.mode = raw.mode;
   if (raw.address !== undefined) cleaned.address = raw.address;
   if (raw.time !== undefined) cleaned.time = raw.time;
   if (raw.payment !== undefined) cleaned.payment = raw.payment;
   if (raw.edit !== undefined) cleaned.edit = raw.edit;
+  if (raw.edits && raw.edits.length > 0) cleaned.edits = raw.edits;
   if (!Object.keys(cleaned).length) return undefined;
   return message.parse(cleaned);
 }
@@ -93,8 +97,29 @@ function isTimeoutError(error: unknown): boolean {
   return false;
 }
 
-function formatContext(pending?: Order, active?: Order): string {
+function formatContext({
+  pending,
+  active,
+  lastOrder,
+  stock,
+}: {
+  pending?: Order;
+  active?: Order;
+  lastOrder?: Order;
+  stock?: Stock;
+}): string {
   const parts: string[] = [];
+  if (stock && Object.keys(stock).length) {
+    parts.push(
+      "Menu & live stock:\n" +
+        Object.entries(stock)
+          .map(
+            ([dish, info]) =>
+              `- ${dish}: ₹${info.price / 100} (${info.available > 0 ? `${info.available} left` : "sold out"})`,
+          )
+          .join("\n"),
+    );
+  }
   if (pending) {
     parts.push(
       `Open draft (${pending.id} v${pending.revision}): items=${
@@ -112,6 +137,17 @@ function formatContext(pending?: Order, active?: Order): string {
     parts.push(
       `Active ticket (${active.id} v${active.revision}, ${active.status}): items=${
         active.lines?.length ? describe(active.lines) : "none"
+      }${active.total !== undefined ? `, total=₹${active.total / 100}` : ""}${
+        active.paid ? ", paid" : ", payment pending"
+      }${active.delayNotifiedAt ? ", delay noticed" : ""}`,
+    );
+  }
+  if (lastOrder && lastOrder.id !== pending?.id && lastOrder.id !== active?.id) {
+    parts.push(
+      `Last completed order (${lastOrder.id}, ${lastOrder.status}): items=${
+        lastOrder.lines?.length ? describe(lastOrder.lines) : "none"
+      }${lastOrder.mode ? `, mode=${lastOrder.mode}` : ""}${
+        lastOrder.address ? `, address=${lastOrder.address}` : ""
       }`,
     );
   }
@@ -122,7 +158,11 @@ export type ExtractOptions = {
   text: string;
   pending?: Order;
   active?: Order;
+  lastOrder?: Order;
+  orders?: Order[];
+  stock?: Stock;
   menuNames?: string[];
+  isVoice?: boolean;
   root?: string;
   model?: LanguageModel;
   timeoutMs?: number;
@@ -132,7 +172,11 @@ export async function extractOrder({
   text,
   pending,
   active,
+  lastOrder,
+  orders,
+  stock,
   menuNames = names,
+  isVoice = false,
   root = process.cwd(),
   model,
   timeoutMs = DEFAULT_TIMEOUT_MS,
@@ -151,20 +195,53 @@ export async function extractOrder({
     languageModel = createGroq({ apiKey })(aiModel(root));
   }
 
-  const activeMenu = menuNames.length ? menuNames : names;
+  const resolvedPending =
+    pending ?? orders?.find((o) => o.status === "draft");
+  const resolvedActive =
+    active ??
+    orders?.find((o) => ["confirmed", "cooking", "ready"].includes(o.status));
+  const resolvedLast =
+    lastOrder ??
+    orders?.find((o) => o.status !== "draft" && o.status !== "cancelled");
+
+  const stockNames = stock ? Object.keys(stock) : [];
+  const activeMenu = stockNames.length
+    ? stockNames
+    : menuNames.length
+      ? menuNames
+      : names;
   const instructions = loadInstructions(root);
   const system = [
     instructions,
     "",
     `Menu dishes: ${activeMenu.join(", ")}. Use "seekh" only when chicken/mutton is omitted.`,
-    "Return a JSON object matching the schema with ONLY explicitly stated fields from the latest customer message.",
-    "For confirmations (haan, yes, confirm), status checks, menu requests, or messages with no explicit order/edit fields, return {}.",
-    "When an open draft exists and the customer adds items, set edit.action=\"add\" and put ONLY the newly added items in lines.",
-    "Keep per-dish notes (e.g. \"no spice\", \"extra crispy\", \"normal\") attached to the exact dish they belong to.",
+    "Return a JSON object matching the schema with ONLY explicitly stated fields or intent from the latest customer message.",
+    "Intents:",
+    '- For customer questions (prices, availability, veg options, order status/bill questions without modifying items), set intent="question" and write a concise, accurate "answer" strictly grounded in the provided menu/stock and ticket context. Never invent prices, stock, ETAs, or approvals.',
+    '- For full menu requests ("menu bhejo", "kya kya hai"), set intent="menu".',
+    '- For status requests ("mera order kahan tak pahuncha", "ready hua kya"), set intent="status".',
+    '- For explicit confirmations ("theek hai laga do", "done kar do"), set intent="confirm".',
+    '- For repeating the previous order ("wahi purana wala", "same as last time"), set intent="repeat_last".',
+    '- For cancelling an active confirmed/cooking/ready ticket, set intent="cancel_ticket".',
+    '- For replacing a dish on an active ticket (only when no open draft exists), set intent="replace_ticket", replaceTarget="<dish>", and lines=[replacement items].',
+    "Edits on an open draft:",
+    '- For a single edit, use "edit" (plus "lines" for add/replace).',
+    '- For compound requests changing multiple things at once (e.g. "ek roti hatao aur 2 coke add karo" or "biryani no spice aur 1 roti add karo"), use "edits" as an ordered array of operations.',
+    'Keep per-dish notes (e.g. "no spice", "extra crispy", "normal") attached to the exact dish they belong to.',
+    ...(isVoice
+      ? [
+          "Input came from speech-to-text transcription; map phonetic Hinglish spellings (e.g. galoti->galouti, seek->seekh, biriyani->biryani, g pay->GPay) only to exact dishes on the active menu.",
+        ]
+      : []),
   ].join("\n");
 
   const prompt = [
-    formatContext(pending, active),
+    formatContext({
+      pending: resolvedPending,
+      active: resolvedActive,
+      lastOrder: resolvedLast,
+      stock,
+    }),
     `Customer message: ${text}`,
   ].join("\n\n");
 

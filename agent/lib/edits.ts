@@ -4,6 +4,7 @@ import {
   names,
   normalize,
   parseNote,
+  type EditOp,
   type Line,
   type Message,
 } from "./menu.ts";
@@ -95,6 +96,78 @@ function addLines(before: Line[], incoming: Line[]) {
   return next;
 }
 
+function applyTargetedEdit(before: Line[], edit: Edit): Line[] | string {
+  const matches = before.filter(
+    (l) =>
+      !edit.target ||
+      l.dish === edit.target ||
+      l.dish.endsWith(" " + edit.target),
+  );
+  if (matches.length > 1)
+    return (
+      clarify +
+      " Options: " +
+      matches
+        .map((l) => l.dish + (l.note ? " (" + l.note + ")" : ""))
+        .join(", ") +
+      "."
+    );
+  if (!matches.length) return clarify;
+  const line = matches[0];
+  const updated = { ...line };
+  if (edit.action === "note") {
+    if (!edit.note) return clarify;
+    updated.note = edit.note;
+  } else if (edit.action === "remove") {
+    const amount = edit.quantity ?? line.qty;
+    if (amount > line.qty)
+      return (
+        "Draft mein sirf " +
+        line.qty +
+        " " +
+        line.dish +
+        " hai. Kitni hatani hain?"
+      );
+    if (amount === line.qty) return before.filter((l) => l !== line);
+    updated.qty -= amount;
+  } else {
+    if (!edit.quantity) return clarify;
+    updated.qty = edit.quantity;
+    if (edit.note) updated.note = edit.note;
+  }
+  return before.map((l) => (l === line ? updated : l));
+}
+
+function applyEdits(
+  before: Line[],
+  ops: EditOp[],
+  fallbackLines?: Line[],
+): Line[] | string {
+  let next = before.map((line) => ({ ...line }));
+  for (const op of ops) {
+    if (op.action === "clarify") return clarify;
+    if (op.action === "add" || op.action === "replace") {
+      const incoming = op.lines?.length
+        ? op.lines
+        : ops.length === 1
+          ? fallbackLines
+          : undefined;
+      if (!incoming?.length) return clarify;
+      const applied =
+        op.action === "replace"
+          ? incoming.map((line) => ({ ...line }))
+          : addLines(next, incoming);
+      if (typeof applied === "string") return applied;
+      next = applied;
+      continue;
+    }
+    const updated = applyTargetedEdit(next, op);
+    if (typeof updated === "string") return updated;
+    next = updated;
+  }
+  return next.length ? next : empty;
+}
+
 // Return a new list or a clarification. The caller saves only a complete edit.
 export function revise(
   before: Line[],
@@ -102,6 +175,9 @@ export function revise(
   fields: Message,
   menuNames: readonly string[] = names,
 ): Line[] | string | undefined {
+  if (fields.edits?.length) {
+    return applyEdits(before, fields.edits, fields.lines);
+  }
   const edit = intent(text, fields.edit, menuNames);
   const lines = fields.lines;
   if (!edit) {
@@ -139,44 +215,7 @@ export function revise(
       return clarify;
     return edit.action === "replace" ? lines : addLines(before, lines);
   }
-  const matches = before.filter(
-    (l) =>
-      !edit.target ||
-      l.dish === edit.target ||
-      l.dish.endsWith(" " + edit.target),
-  );
-  if (matches.length > 1)
-    return (
-      clarify +
-      " Options: " +
-      matches
-        .map((l) => l.dish + (l.note ? " (" + l.note + ")" : ""))
-        .join(", ") +
-      "."
-    );
-  if (!matches.length) return clarify;
-  const line = matches[0];
-  const updated = { ...line };
-  if (edit.action === "note") {
-    if (!edit.note) return clarify;
-    updated.note = edit.note;
-  } else if (edit.action === "remove") {
-    const amount = edit.quantity ?? line.qty;
-    if (amount > line.qty)
-      return (
-        "Draft mein sirf " +
-        line.qty +
-        " " +
-        line.dish +
-        " hai. Kitni hatani hain?"
-      );
-    if (amount === line.qty)
-      return before.length === 1 ? empty : before.filter((l) => l !== line);
-    updated.qty -= amount;
-  } else {
-    if (!edit.quantity) return clarify;
-    updated.qty = edit.quantity;
-    if (edit.note) updated.note = edit.note;
-  }
-  return before.map((l) => (l === line ? updated : l));
+  const applied = applyTargetedEdit(before, edit);
+  if (typeof applied === "string") return applied;
+  return applied.length ? applied : empty;
 }

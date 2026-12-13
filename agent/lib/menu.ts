@@ -25,15 +25,31 @@ export const details = z.object({
   payment: z.enum(["GPay", "cash"]).optional(),
 });
 export type Details = z.infer<typeof details>;
+export const editOp = z.object({
+  action: z.enum(["add", "remove", "set", "note", "replace", "clarify"]),
+  target: z.string().trim().toLowerCase().min(1).max(60).optional(),
+  quantity: item.shape.qty.optional(),
+  note: z.string().trim().min(1).optional(),
+  lines: z.array(item).optional(),
+});
+export type EditOp = z.infer<typeof editOp>;
+export const messageIntent = z.enum([
+  "order",
+  "question",
+  "repeat_last",
+  "cancel_ticket",
+  "replace_ticket",
+  "confirm",
+  "status",
+  "menu",
+]);
+export type MessageIntent = z.infer<typeof messageIntent>;
 export const message = details.extend({
-  edit: z
-    .object({
-      action: z.enum(["add", "remove", "set", "note", "replace", "clarify"]),
-      target: z.string().trim().toLowerCase().min(1).max(60).optional(),
-      quantity: item.shape.qty.optional(),
-      note: z.string().trim().min(1).optional(),
-    })
-    .optional(),
+  intent: messageIntent.optional(),
+  answer: z.string().trim().min(1).max(1000).optional(),
+  replaceTarget: z.string().trim().toLowerCase().min(1).max(60).optional(),
+  edit: editOp.omit({ lines: true }).optional(),
+  edits: z.array(editOp).max(8).optional(),
 });
 export type Message = z.infer<typeof message>;
 
@@ -42,24 +58,25 @@ export function messageSchemaForMenu(menuNames: readonly string[] = names) {
   const validTargets = [...new Set([...validDishes, "biryani"])];
   const dishEnum = z.enum(validDishes as [string, ...string[]]);
   const targetEnum = z.enum(validTargets as [string, ...string[]]);
+  const menuItem = z.object({
+    dish: dishEnum,
+    qty: z.int().positive(),
+    note: z.string().optional(),
+  });
+  const menuEditOp = z.object({
+    action: z.enum(["add", "remove", "set", "note", "replace", "clarify"]),
+    target: targetEnum.optional(),
+    quantity: item.shape.qty.optional(),
+    note: z.string().trim().min(1).optional(),
+    lines: z.array(menuItem).optional(),
+  });
   return details.extend({
-    lines: z
-      .array(
-        z.object({
-          dish: dishEnum,
-          qty: z.int().positive(),
-          note: z.string().optional(),
-        }),
-      )
-      .optional(),
-    edit: z
-      .object({
-        action: z.enum(["add", "remove", "set", "note", "replace", "clarify"]),
-        target: targetEnum.optional(),
-        quantity: item.shape.qty.optional(),
-        note: z.string().trim().min(1).optional(),
-      })
-      .optional(),
+    intent: messageIntent.optional(),
+    answer: z.string().trim().min(1).max(1000).optional(),
+    replaceTarget: targetEnum.optional(),
+    lines: z.array(menuItem).optional(),
+    edit: menuEditOp.omit({ lines: true }).optional(),
+    edits: z.array(menuEditOp).max(8).optional(),
   });
 }
 
@@ -100,6 +117,16 @@ const qtyAllowedFollowWords = new Set([
   "extra",
   "kar",
   "kr",
+  "karo",
+  "kardo",
+  "krdo",
+  "karde",
+  "krde",
+  "dedo",
+  "bhejo",
+  "laga",
+  "lagao",
+  "mangao",
   "hata",
   "hatao",
   "remove",

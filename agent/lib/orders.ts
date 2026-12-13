@@ -185,7 +185,8 @@ export async function customer(
       const stock = await tx.stock();
       const menuNames = Object.keys(stock);
       if (!menuNames.length) return "Run npm run demo:reset first.";
-      if (value === "menu")
+      const intent = extracted?.intent;
+      if (value === "menu" || intent === "menu")
         return menuNames
           .map(
             (d) =>
@@ -206,7 +207,8 @@ export async function customer(
         /^(haan|yes|confirm|haan confirm|confirm kar do|haan,? confirm kar do)[.!]?$/i.test(
           value,
         ) ||
-        /^confirm zk-[a-f0-9]+ v\d+$/.test(value)
+        /^confirm zk-[a-f0-9]+ v\d+$/.test(value) ||
+        intent === "confirm"
       ) {
         if (!pending)
           return selected
@@ -231,7 +233,7 @@ export async function customer(
           orders.find((o) => o.id === pending.change?.target),
         );
       }
-      if (/status|kahan|where|kahaan/.test(value)) {
+      if (/status|kahan|where|kahaan/.test(value) || intent === "status") {
         if (pending?.change && !ref)
           return quote(
             tx,
@@ -246,91 +248,121 @@ export async function customer(
         await tx.deleteOrder(pending.id);
         return "Draft discarded. Existing tickets unchanged.";
       }
-    if (pending?.change)
-      return "Change pending. Check status or discard this request first.";
-    let fields: Message;
-    try {
-      fields = extracted ?? parse(text, menuNames);
-    } catch (error) {
-      if (error instanceof ZodError)
-        return "Please send a positive whole quantity for each dish.";
-      throw error;
-    }
-    const unavailable = findUnavailableItems(text, menuNames);
-    if (
-      unavailable.length > 0 &&
-      !/^(cancel|cancel order|cancel my order)( zk-[a-f0-9]+)?$/.test(value)
-    ) {
-      return `${unavailable.join(", ")} is not available on our menu. Please order something else from the menu (send 'menu' to view available dishes).`;
-    }
-    if (
-      /cancel|replace(?! all\b)|instead/.test(value) ||
-      (!pending && /hata do/.test(value))
-    ) {
-      if (pending) return "Please finish or discard the current draft first.";
-      if (!current || !active.includes(current.status))
-        return accepted.length > 1 ? "Order ID bhejiye." : missing;
-      const cancel =
-        /^(cancel|cancel order|cancel my order)( zk-[a-f0-9]+)?$/.test(value);
-      let lines: Line[] = [];
-      if (!cancel) {
-        const old = value.split(/add|instead of| ki jagah| with /)[0];
-        const matches = (current.lines ?? []).filter(
-          (l) =>
-            old.includes(l.dish) ||
-            (old.includes("seekh") && l.dish.endsWith("seekh")),
+      if (intent === "question") {
+        if (extracted?.answer) return extracted.answer;
+        return (
+          (current ? ticket(current) + "\n" : "") +
+          menuNames
+            .map(
+              (d) =>
+                d +
+                " ₹" +
+                stock[d].price / 100 +
+                " (" +
+                stock[d].available +
+                ")",
+            )
+            .join("\n")
         );
-        if (matches.length !== 1 || !fields.lines?.length)
-          return "Please specify the item to replace and the new item quantity.";
-        lines = [
-          ...current.lines!.filter((l) => l !== matches[0]),
-          ...fields.lines,
-        ];
       }
-      const proposal = draft(owner, channel, {
-        mode: current.mode,
-        address: current.address,
-        payment: current.payment,
-        time: current.time,
-        lines,
-      });
-      proposal.paid = false;
-      proposal.change = {
-        target: current.id,
-        base: current.revision,
-        cancel,
-        approved: false,
-      };
-      return quote(tx, proposal, current);
-    }
-    if (/same as|usual|last time/.test(value)) {
-      if (pending) return "Finish or discard the current draft first.";
-      const last = orders.find(
-        (o) => o.status !== "draft" && o.status !== "cancelled",
-      );
-      if (!last) return "Pichhla order nahi mila. Items aur quantity bhejiye.";
-      return quote(
-        tx,
-        draft(owner, channel, {
-          lines: last.lines,
-          mode: last.mode,
-          address: last.address,
-        }),
-      );
-    }
-    if (pending && ref && pending.id !== ref)
-      return "Please finish or discard the current draft first.";
-    const { edit, ...updates } = fields;
-    const lines = pending
-      ? revise(pending.lines ?? [], text, fields, menuNames)
-      : fields.lines;
-    if (typeof lines === "string") return lines;
-    if (
-      !pending &&
-      (/\b(remove|hatao|delete)\b/.test(value) ||
-        (edit && edit.action !== "add" && edit.action !== "replace"))
-    )
-      return "No open draft. Please check status or send a new order.";
+      if (pending?.change)
+        return "Change pending. Check status or discard this request first.";
+      let fields: Message;
+      try {
+        fields = extracted ?? parse(text, menuNames);
+      } catch (error) {
+        if (error instanceof ZodError)
+          return "Please send a positive whole quantity for each dish.";
+        throw error;
+      }
+      const wantsCancel =
+        intent === "cancel_ticket" ||
+        /^(cancel|cancel order|cancel my order)( zk-[a-f0-9]+)?$/.test(value);
+      const unavailable = findUnavailableItems(text, menuNames);
+      if (unavailable.length > 0 && !wantsCancel) {
+        return `${unavailable.join(", ")} is not available on our menu. Please order something else from the menu (send 'menu' to view available dishes).`;
+      }
+      if (
+        intent === "cancel_ticket" ||
+        intent === "replace_ticket" ||
+        /cancel|replace(?! all\b)|instead/.test(value) ||
+        (!pending && /hata do/.test(value))
+      ) {
+        if (pending) return "Please finish or discard the current draft first.";
+        if (!current || !active.includes(current.status))
+          return accepted.length > 1 ? "Order ID bhejiye." : missing;
+        const cancel = wantsCancel;
+        let lines: Line[] = [];
+        if (!cancel) {
+          const old = value.split(/add|instead of| ki jagah| with /)[0];
+          const replaceTarget = fields.replaceTarget;
+          const matches = (current.lines ?? []).filter((l) =>
+            replaceTarget
+              ? l.dish === replaceTarget || l.dish.endsWith(" " + replaceTarget)
+              : old.includes(l.dish) ||
+                (old.includes("seekh") && l.dish.endsWith("seekh")),
+          );
+          if (matches.length !== 1 || !fields.lines?.length)
+            return "Please specify the item to replace and the new item quantity.";
+          lines = [
+            ...current.lines!.filter((l) => l !== matches[0]),
+            ...fields.lines,
+          ];
+        }
+        const proposal = draft(owner, channel, {
+          mode: current.mode,
+          address: current.address,
+          payment: current.payment,
+          time: current.time,
+          lines,
+        });
+        proposal.paid = false;
+        proposal.change = {
+          target: current.id,
+          base: current.revision,
+          cancel,
+          approved: false,
+        };
+        return quote(tx, proposal, current);
+      }
+      if (intent === "repeat_last" || /same as|usual|last time/.test(value)) {
+        if (pending) return "Finish or discard the current draft first.";
+        const last = orders.find(
+          (o) => o.status !== "draft" && o.status !== "cancelled",
+        );
+        if (!last) return "Pichhla order nahi mila. Items aur quantity bhejiye.";
+        return quote(
+          tx,
+          draft(owner, channel, {
+            lines: last.lines,
+            mode: fields.mode ?? last.mode,
+            address: fields.address ?? last.address,
+            time: fields.time,
+            payment: fields.payment ?? last.payment,
+          }),
+        );
+      }
+      if (pending && ref && pending.id !== ref)
+        return "Please finish or discard the current draft first.";
+      const {
+        edit,
+        edits: _edits,
+        intent: _intent,
+        answer: _answer,
+        replaceTarget: _replaceTarget,
+        ...updates
+      } = fields;
+      const lines = pending
+        ? revise(pending.lines ?? [], text, fields, menuNames)
+        : fields.lines;
+      if (typeof lines === "string") return lines;
+      if (
+        !pending &&
+        (/\b(remove|hatao|delete)\b/.test(value) ||
+          (edit && edit.action !== "add" && edit.action !== "replace") ||
+          Boolean(_edits?.length && !lines?.length))
+      )
+        return "No open draft. Please check status or send a new order.";
     const mentionedTargets =
       value.match(buildTargetsPattern(menuNames)) ?? [];
     if (

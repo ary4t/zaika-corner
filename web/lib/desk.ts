@@ -218,6 +218,8 @@ export async function deskPost(
               text: input.text,
               pending,
               active,
+              orders,
+              stock,
               menuNames: Object.keys(stock),
               root,
             });

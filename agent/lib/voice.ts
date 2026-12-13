@@ -6,13 +6,21 @@ import {
 } from "ai";
 import { readServerEnv } from "./env.ts";
 import { extractOrder, resolveGroqKey } from "./extract.ts";
-import type { Message } from "./menu.ts";
+import { names, type Message } from "./menu.ts";
 import { customer } from "./orders.ts";
 import type { OrderStore } from "./store.ts";
 
 const DEFAULT_TRANSCRIPTION_MODEL = "whisper-large-v3-turbo";
 const UNCLEAR_VOICE =
   "Voice note samajh nahi aaya. Please items aur quantity text mein bhejiye.";
+
+export function buildVoicePrompt(menuNames: readonly string[] = names): string {
+  return [
+    "Zaika Corner Lucknow Hinglish food order.",
+    `Dishes: ${menuNames.join(", ")}, seekh.`,
+    "Terms: pickup, delivery, GPay, cash, haan confirm, Aliganj, Gomti Nagar, no spice, kam mirch, extra crispy, normal.",
+  ].join(" ");
+}
 
 export type Transcriber = (input: {
   audio: Uint8Array;
@@ -30,11 +38,13 @@ export function voiceStatus(root = process.cwd()) {
 
 export async function transcribeVoiceNote({
   audio,
+  menuNames = names,
   root = process.cwd(),
   transcriptionModel,
   timeoutMs = 15_000,
 }: {
   audio: Uint8Array;
+  menuNames?: readonly string[];
   root?: string;
   transcriptionModel?: TranscriptionModel;
   timeoutMs?: number;
@@ -51,6 +61,12 @@ export async function transcribeVoiceNote({
     model,
     audio,
     maxRetries: 0,
+    providerOptions: {
+      groq: {
+        prompt: buildVoicePrompt(menuNames),
+        temperature: 0,
+      },
+    },
     abortSignal: AbortSignal.timeout(timeoutMs),
   });
   return result.text.trim();
@@ -80,6 +96,11 @@ export async function processVoiceOrder(
     transcriber?: Transcriber;
   },
 ): Promise<{ ok: boolean; transcript: string; reply: string }> {
+  const [orders, stock] = await Promise.all([
+    store.list(owner),
+    store.stock(),
+  ]);
+  const menuNames = Object.keys(stock);
   let resolvedTranscript = transcript?.trim() ?? "";
   if (!resolvedTranscript) {
     if (!audioBase64?.trim()) {
@@ -93,7 +114,12 @@ export async function processVoiceOrder(
       }
       resolvedTranscript = transcriber
         ? (await transcriber({ audio, root })).trim()
-        : await transcribeVoiceNote({ audio, root, transcriptionModel });
+        : await transcribeVoiceNote({
+            audio,
+            menuNames: menuNames.length ? menuNames : names,
+            root,
+            transcriptionModel,
+          });
     } catch {
       return { ok: false, transcript: "", reply: UNCLEAR_VOICE };
     }
@@ -105,19 +131,12 @@ export async function processVoiceOrder(
 
   let extracted: Message | undefined;
   if (mode === "ai") {
-    const [orders, stock] = await Promise.all([
-      store.list(owner),
-      store.stock(),
-    ]);
-    const pending = orders.find((o) => o.status === "draft");
-    const active = orders.find((o) =>
-      ["confirmed", "cooking", "ready"].includes(o.status),
-    );
     extracted = await extractOrder({
       text: resolvedTranscript,
-      pending,
-      active,
-      menuNames: Object.keys(stock),
+      orders,
+      stock,
+      menuNames,
+      isVoice: true,
       root,
       model: languageModel,
     });

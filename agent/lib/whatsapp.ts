@@ -364,6 +364,8 @@ export async function processWhatsAppWebhook(
             text,
             pending,
             active,
+            orders,
+            stock,
             menuNames: Object.keys(stock),
             root,
             model: languageModel,

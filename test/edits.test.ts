@@ -104,3 +104,37 @@ test("typed edits and a repeat order keep the previous ticket intact", async () 
   assert.deepEqual((await store.list())[1], original);
   assert.equal((await store.stock()).roti.available, 18);
 });
+
+test("atomic compound edits apply multi-step AI updates and roll back on invalid steps", async () => {
+  const { send, order } = await conversation();
+  await send("2 chicken biryani, 4 roti pickup 8:30 pm");
+  const initial = await order();
+  assert.equal(initial.total, 50000);
+
+  // Compound AI batch: -1 roti, set biryani note, add 1 galouti
+  const batchReply = await send("1 roti kam karo, biryani kam mirch, aur 1 galouti add karo", {
+    edits: [
+      { action: "remove", target: "roti", quantity: 1 },
+      { action: "note", target: "chicken biryani", note: "less spicy" },
+      { action: "add", lines: [{ dish: "galouti", qty: 1 }] },
+    ],
+  });
+  assert.match(batchReply, /₹645/);
+  const updated = await order();
+  assert.equal(updated.revision, 2);
+  assert.deepEqual(updated.lines, [
+    { dish: "chicken biryani", qty: 2, note: "less spicy" },
+    { dish: "roti", qty: 3 },
+    { dish: "galouti", qty: 1 },
+  ]);
+
+  // Partial invalid batch (step 2 removes more roti than exist) leaves draft intact at v2
+  const invalidReply = await send("galouti 2 karo aur 10 roti hatao", {
+    edits: [
+      { action: "set", target: "galouti", quantity: 2 },
+      { action: "remove", target: "roti", quantity: 10 },
+    ],
+  });
+  assert.match(invalidReply, /Draft mein sirf 3 roti hai/);
+  assert.deepEqual(await order(), updated);
+});

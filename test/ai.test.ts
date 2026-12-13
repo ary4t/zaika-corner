@@ -12,6 +12,7 @@ import {
 } from "../agent/lib/extract.ts";
 import { customer } from "../agent/lib/orders.ts";
 import { openDemo, Store, type Order, type Stock } from "../agent/lib/store.ts";
+import { buildVoicePrompt } from "../agent/lib/voice.ts";
 import { deskGet, deskPost } from "../web/lib/desk.ts";
 
 const usage = {
@@ -289,4 +290,104 @@ test("desk API supports opt-in AI mode, preserves draft on timeout, and retries 
   assert.match(unclear.body.reply, /Kaunsi dish/);
   assert.equal((await db.list())[0].revision, 2);
   assert.equal((await db.list())[0].total, 50000);
+});
+
+test("AI concierge sees live stock and past orders for Q&A, repeat_last, and active ticket swaps", async () => {
+  const store = new Store(":memory:");
+  await store.reset();
+  let capturedPrompt = "";
+
+  const model = new MockLanguageModelV4({
+    doGenerate: async ({ prompt }) => {
+      const fullPrompt = JSON.stringify(prompt);
+      capturedPrompt = fullPrompt;
+      const userPrompt = JSON.stringify(prompt.filter((m) => m.role === "user"));
+      if (userPrompt.includes("veg mein kya")) {
+        return jsonResult({
+          intent: "question",
+          answer: "Aaj veg mein veg biryani ₹160 (20 left) aur roti ₹15 (20 left) available hai.",
+        });
+      }
+      if (userPrompt.includes("wahi purana wala")) {
+        return jsonResult({ intent: "repeat_last", time: "9:30 pm" });
+      }
+      if (userPrompt.includes("galouti ke badle")) {
+        return jsonResult({
+          intent: "replace_ticket",
+          replaceTarget: "galouti",
+          lines: [{ dish: "chicken seekh", qty: 1 }],
+        });
+      }
+      return jsonResult({});
+    },
+  });
+
+  // Seed a completed historical order
+  await customer(store, "C9", "e1", "1 galouti pickup 8:00 pm GPay");
+  await customer(store, "C9", "e2", "haan");
+  const stock = await store.stock();
+
+  // 1. Live stock + Q&A without touching stock or orders
+  const qReply = await customer(
+    store,
+    "C9",
+    "e3",
+    "aaj veg mein kya available hai?",
+    "WhatsApp",
+    await extractOrder({
+      text: "aaj veg mein kya available hai?",
+      orders: await store.list("C9"),
+      stock,
+      model,
+    }),
+  );
+  assert.match(qReply, /veg biryani ₹160 \(20 left\)/);
+  assert.match(capturedPrompt, /Menu & live stock:/);
+  assert.match(capturedPrompt, /Active ticket \(ZK-/);
+  assert.equal((await store.list("C9")).length, 1);
+
+  // 2. Replace active ticket dish using AI replaceTarget without brittle split regex
+  const swapReply = await customer(
+    store,
+    "C9",
+    "e4",
+    "galouti ke badle 1 chicken seekh kar do",
+    "WhatsApp",
+    await extractOrder({
+      text: "galouti ke badle 1 chicken seekh kar do",
+      orders: await store.list("C9"),
+      stock,
+      model,
+    }),
+  );
+  assert.match(swapReply, /chicken seekh/);
+  assert.match(swapReply, /Counter approval pending/);
+  await customer(store, "C9", "e5", "discard");
+
+  // 3. Collect ticket, then test repeat_last with Hinglish phrasing
+  const confirmed = (await store.list("C9"))[0];
+  confirmed.status = "collected";
+  await store.save(confirmed);
+
+  const repeatReply = await customer(
+    store,
+    "C9",
+    "e6",
+    "bhai wahi purana wala 9:30 pm ke liye laga do",
+    "WhatsApp",
+    await extractOrder({
+      text: "bhai wahi purana wala 9:30 pm ke liye laga do",
+      orders: await store.list("C9"),
+      stock: await store.stock(),
+      isVoice: true,
+      model,
+    }),
+  );
+  assert.match(repeatReply, /1 × galouti/);
+  assert.match(repeatReply, /9:30 pm/);
+  assert.match(capturedPrompt, /Last completed order/);
+  assert.match(capturedPrompt, /speech-to-text/);
+  assert.match(buildVoicePrompt(["paneer tikka", "roti"]), /paneer tikka, roti/);
+
+  await store.close();
 });
