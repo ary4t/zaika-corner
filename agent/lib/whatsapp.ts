@@ -1,14 +1,20 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
+import type { LanguageModel, TranscriptionModel } from "ai";
 import { z } from "zod";
 import { readServerEnv } from "./env.ts";
+import { extractOrder, resolveGroqKey } from "./extract.ts";
+import type { Message } from "./menu.ts";
 import { customer } from "./orders.ts";
 import type { OutboundMessage, Store } from "./store.ts";
+import { processVoiceOrder, type Transcriber } from "./voice.ts";
 
 export type IncomingWhatsAppMessage = {
   senderId: string;
   senderName?: string;
   deliveryId: string;
-  text: string;
+  text?: string;
+  audioId?: string;
+  audioBase64?: string;
 };
 
 const cloudPayload = z.object({
@@ -32,6 +38,12 @@ const cloudPayload = z.object({
                   from: z.string().trim().min(1),
                   type: z.string().optional(),
                   text: z.object({ body: z.string().trim().min(1) }).optional(),
+                  audio: z
+                    .object({
+                      id: z.string().trim().min(1),
+                      mime_type: z.string().optional(),
+                    })
+                    .optional(),
                 }),
               )
               .optional(),
@@ -42,12 +54,18 @@ const cloudPayload = z.object({
   ),
 });
 
-const directPayload = z.object({
-  senderId: z.string().trim().min(1),
-  senderName: z.string().trim().optional(),
-  deliveryId: z.string().trim().min(1),
-  text: z.string().trim().min(1),
-});
+const directPayload = z
+  .object({
+    senderId: z.string().trim().min(1),
+    senderName: z.string().trim().optional(),
+    deliveryId: z.string().trim().min(1),
+    text: z.string().trim().min(1).optional(),
+    audioId: z.string().trim().min(1).optional(),
+    audioBase64: z.string().trim().min(1).optional(),
+  })
+  .refine((d) => Boolean(d.text || d.audioId || d.audioBase64), {
+    message: "Message must include text or audio.",
+  });
 
 export function verifyWebhookSignature(
   rawBody: string | Buffer,
@@ -79,17 +97,52 @@ export function extractWhatsAppMessages(
         (change.value.contacts ?? []).map((c) => [c.wa_id, c.profile?.name]),
       );
       for (const msg of change.value.messages ?? []) {
-        if (!msg.text?.body) continue;
+        if (!msg.text?.body && !msg.audio?.id) continue;
         list.push({
           senderId: msg.from,
           senderName: contacts.get(msg.from),
           deliveryId: msg.id,
-          text: msg.text.body,
+          text: msg.text?.body,
+          audioId: msg.audio?.id,
         });
       }
     }
   }
   return list;
+}
+
+export type MediaDownloader = (mediaId: string) => Promise<Uint8Array>;
+
+export async function downloadWhatsAppMedia(
+  mediaId: string,
+  root = process.cwd(),
+): Promise<Uint8Array> {
+  const token = readServerEnv("ZAIKA_WHATSAPP_TOKEN", root);
+  if (!token) {
+    throw new Error("ZAIKA_WHATSAPP_TOKEN is not configured for audio download.");
+  }
+  const metaRes = await fetch(
+    `https://graph.facebook.com/v21.0/${encodeURIComponent(mediaId)}`,
+    {
+      headers: { Authorization: `Bearer ${token}` },
+      signal: AbortSignal.timeout(10_000),
+    },
+  );
+  if (!metaRes.ok) {
+    throw new Error(`WhatsApp media lookup failed (${metaRes.status}).`);
+  }
+  const meta = (await metaRes.json()) as { url?: string };
+  if (!meta.url) {
+    throw new Error("WhatsApp media lookup returned no URL.");
+  }
+  const binRes = await fetch(meta.url, {
+    headers: { Authorization: `Bearer ${token}` },
+    signal: AbortSignal.timeout(15_000),
+  });
+  if (!binRes.ok) {
+    throw new Error(`WhatsApp media download failed (${binRes.status}).`);
+  }
+  return new Uint8Array(await binRes.arrayBuffer());
 }
 
 export type OutboundSender = (message: {
@@ -137,31 +190,37 @@ export async function dispatchWhatsAppReply(
   }
 
   let status = "recorded";
+  const textBody = body.slice(0, 4096);
   if (sendOutbound) {
-    status = (await sendOutbound({ recipient, body, deliveryId, orderId }))
-      .status;
+    status = (
+      await sendOutbound({ recipient, body: textBody, deliveryId, orderId })
+    ).status;
   } else {
     const token = readServerEnv("ZAIKA_WHATSAPP_TOKEN", root);
     const phoneId = readServerEnv("ZAIKA_WHATSAPP_PHONE_ID", root);
     if (token && phoneId) {
-      const res = await fetch(
-        `https://graph.facebook.com/v21.0/${encodeURIComponent(phoneId)}/messages`,
-        {
-          method: "POST",
-          headers: {
-            Authorization: `Bearer ${token}`,
-            "Content-Type": "application/json",
+      try {
+        const res = await fetch(
+          `https://graph.facebook.com/v21.0/${encodeURIComponent(phoneId)}/messages`,
+          {
+            method: "POST",
+            headers: {
+              Authorization: `Bearer ${token}`,
+              "Content-Type": "application/json",
+            },
+            body: JSON.stringify({
+              messaging_product: "whatsapp",
+              to: recipient,
+              type: "text",
+              text: { body: textBody },
+            }),
+            signal: AbortSignal.timeout(10_000),
           },
-          body: JSON.stringify({
-            messaging_product: "whatsapp",
-            to: recipient,
-            type: "text",
-            text: { body },
-          }),
-          signal: AbortSignal.timeout(10_000),
-        },
-      );
-      status = res.ok ? "sent" : `failed:${res.status}`;
+        );
+        status = res.ok ? "sent" : `failed:${res.status}`;
+      } catch {
+        status = "failed:network";
+      }
     }
   }
 
@@ -170,10 +229,28 @@ export async function dispatchWhatsAppReply(
     .prepare(
       "INSERT OR IGNORE INTO outbound_messages(delivery_id, actor, recipient, order_id, body, status, created) VALUES(?,?,?,?,?,?,?)",
     )
-    .run(deliveryId, actor, recipient, orderId ?? null, body, status, created);
+    .run(
+      deliveryId,
+      actor,
+      recipient,
+      orderId ?? null,
+      textBody,
+      status,
+      created,
+    );
 
-  return { deliveryId, actor, recipient, orderId, body, status, created };
+  return {
+    deliveryId,
+    actor,
+    recipient,
+    orderId,
+    body: textBody,
+    status,
+    created,
+  };
 }
+
+const activeStatuses = ["confirmed", "cooking", "ready"];
 
 export async function processWhatsAppWebhook(
   store: Store,
@@ -183,12 +260,20 @@ export async function processWhatsAppWebhook(
     root = process.cwd(),
     secret = readServerEnv("ZAIKA_WHATSAPP_APP_SECRET", root),
     sendOutbound,
+    downloadMedia,
+    languageModel,
+    transcriptionModel,
+    transcriber,
   }: {
     rawBody: string;
     signature: string | null;
     root?: string;
     secret?: string;
     sendOutbound?: OutboundSender;
+    downloadMedia?: MediaDownloader;
+    languageModel?: LanguageModel;
+    transcriptionModel?: TranscriptionModel;
+    transcriber?: Transcriber;
   },
 ): Promise<
   | { ok: false; status: 400 | 401 | 503; error: string }
@@ -234,10 +319,66 @@ export async function processWhatsAppWebhook(
     outbound: OutboundMessage;
   }> = [];
 
+  const useAi = Boolean(languageModel || resolveGroqKey(root));
+
   for (const msg of messages) {
     // Identity is bound strictly to verified senderId, never display name.
     const actor = "wa:" + msg.senderId;
-    const reply = customer(store, actor, msg.deliveryId, msg.text, "WhatsApp");
+    const existingReceipt = store.db
+      .prepare("SELECT reply FROM receipts WHERE actor=? AND event=?")
+      .get(actor, msg.deliveryId);
+
+    let reply: string;
+    if (msg.audioId || msg.audioBase64) {
+      if (existingReceipt) {
+        reply = String(existingReceipt.reply);
+      } else {
+        let audioBase64 = msg.audioBase64;
+        if (!audioBase64 && msg.audioId) {
+          try {
+            const bytes = downloadMedia
+              ? await downloadMedia(msg.audioId)
+              : await downloadWhatsAppMedia(msg.audioId, root);
+            audioBase64 = Buffer.from(bytes).toString("base64");
+          } catch {
+            audioBase64 = undefined;
+          }
+        }
+        const voiceResult = await processVoiceOrder(store, {
+          owner: actor,
+          event: msg.deliveryId,
+          audioBase64,
+          mode: useAi ? "ai" : "offline",
+          root,
+          languageModel,
+          transcriptionModel,
+          transcriber,
+        });
+        reply = voiceResult.reply;
+      }
+    } else {
+      const text = msg.text!;
+      let extracted: Message | undefined;
+      if (useAi && !existingReceipt) {
+        const orders = store.list(actor);
+        const pending = orders.find((o) => o.status === "draft");
+        const active = orders.find((o) => activeStatuses.includes(o.status));
+        try {
+          extracted = await extractOrder({
+            text,
+            pending,
+            active,
+            root,
+            model: languageModel,
+          });
+        } catch {
+          // Fall back to deterministic parser so a transient LLM error does not drop a live webhook.
+          extracted = undefined;
+        }
+      }
+      reply = customer(store, actor, msg.deliveryId, text, "WhatsApp", extracted);
+    }
+
     const mentionedOrder = reply.match(/\bZK-[A-F0-9]+\b/i)?.[0]?.toUpperCase();
     const orderId = mentionedOrder ?? store.list(actor)[0]?.id;
     const outbound = await dispatchWhatsAppReply(store, {
