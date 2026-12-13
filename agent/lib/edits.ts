@@ -1,8 +1,9 @@
 import {
+  buildTargetsPattern,
   dish,
+  names,
   normalize,
   parseNote,
-  targetsPattern,
   type Line,
   type Message,
 } from "./menu.ts";
@@ -14,7 +15,11 @@ const wholeQuantity = "Quantity positive whole number mein bhejiye.";
 const empty =
   "Last item bhi hatana hai? Draft clear karne ke liye ‘discard’ bhejiye.";
 
-function intent(text: string, model?: Edit): Edit | undefined {
+function intent(
+  text: string,
+  model?: Edit,
+  menuNames: readonly string[] = names,
+): Edit | undefined {
   const raw = text.toLowerCase().split(/address\s*:/)[0];
   const value = normalize(raw).replace(/\bzk-[a-f0-9]+\b/g, "");
   const add =
@@ -48,7 +53,8 @@ function intent(text: string, model?: Edit): Edit | undefined {
         : model?.action;
   if (!action) return;
   if (action === "replace" || action === "add") return { action };
-  const targets = value.match(targetsPattern) ?? [];
+  const pattern = buildTargetsPattern(menuNames);
+  const targets = value.match(pattern) ?? [];
   if (targets.length > 1) return { action: "clarify" };
   const numbers = value.replace(/\d+:\d+/g, "").match(/-?\d+(?:\.\d+)?/g) ?? [];
   if (numbers.length > 1) return { action: "clarify" };
@@ -94,8 +100,9 @@ export function revise(
   before: Line[],
   text: string,
   fields: Message,
+  menuNames: readonly string[] = names,
 ): Line[] | string | undefined {
-  const edit = intent(text, fields.edit);
+  const edit = intent(text, fields.edit, menuNames);
   const lines = fields.lines;
   if (!edit) {
     const kind = text
@@ -127,7 +134,7 @@ export function revise(
       .split(/address\s*:/)[0]
       .replace(/\bzk-[a-f0-9]+\b|\d+:\d+/g, "");
     const quantities = items.match(/\d+/g) ?? [];
-    const targets = items.match(targetsPattern) ?? [];
+    const targets = items.match(buildTargetsPattern(menuNames)) ?? [];
     if (quantities.length > lines.length || targets.length > lines.length)
       return clarify;
     return edit.action === "replace" ? lines : addLines(before, lines);

@@ -125,3 +125,29 @@ test("two independent connections race for the last plate and replay after resta
   assert.equal(reopened.stock()["chicken seekh"].available, 0);
   reopened.db.close();
 });
+test("non-menu items reply unavailable and paid orders thank the customer", () => {
+  const s = fixture();
+  for (const msg of [
+    "1 pizza pickup",
+    "2 paneer tikka delivery",
+    "1 chicken biryani and 1 cold drink pickup",
+  ]) {
+    const reply = customer(s, "M1", msg, msg);
+    assert.match(reply, /not available on our menu/i);
+    assert.match(reply, /order something else/i);
+    assert.equal(s.list("M1").length, 0);
+  }
+  assert.equal(s.stock()["chicken biryani"].available, 20);
+
+  customer(s, "M2", "1", "1 chicken seekh pickup 8:45 pm GPay");
+  customer(s, "M2", "2", "haan");
+  const order = s.list("M2")[0];
+  const paidReply = staff(s, "p1", `paid ${order.id} v1`);
+  assert.match(paidReply, /Thank you for ordering with Zaika Corner/i);
+  assert.match(paidReply, /come again/i);
+  const updated = s.list("M2")[0];
+  assert.equal(updated.paid, true);
+  assert.match(updated.decision ?? "", /Thank you for ordering with us/i);
+  assert.match(staff(s, "p2", `paid ${order.id} v2`), /already recorded/i);
+  s.db.close();
+});

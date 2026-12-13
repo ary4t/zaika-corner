@@ -10,13 +10,7 @@ export const prices = {
   roti: 1500,
 };
 export const names = Object.keys(prices) as (keyof typeof prices)[];
-export const dish = z.enum(["seekh", ...names] as const);
-export const targetsPattern = new RegExp(
-  "\\b(?:" +
-    [...dish.options, "biryani"].sort((a, b) => b.length - a.length).join("|") +
-    ")\\b",
-  "g",
-);
+export const dish = z.string().trim().toLowerCase().min(1).max(60);
 export const item = z.object({
   dish,
   qty: z.int().positive(),
@@ -35,13 +29,161 @@ export const message = details.extend({
   edit: z
     .object({
       action: z.enum(["add", "remove", "set", "note", "replace", "clarify"]),
-      target: z.enum([...dish.options, "biryani"] as const).optional(),
+      target: z.string().trim().toLowerCase().min(1).max(60).optional(),
       quantity: item.shape.qty.optional(),
       note: z.string().trim().min(1).optional(),
     })
     .optional(),
 });
 export type Message = z.infer<typeof message>;
+
+export function messageSchemaForMenu(menuNames: readonly string[] = names) {
+  const validDishes = [...new Set(["seekh", ...menuNames])];
+  const validTargets = [...new Set([...validDishes, "biryani"])];
+  const dishEnum = z.enum(validDishes as [string, ...string[]]);
+  const targetEnum = z.enum(validTargets as [string, ...string[]]);
+  return details.extend({
+    lines: z
+      .array(
+        z.object({
+          dish: dishEnum,
+          qty: z.int().positive(),
+          note: z.string().optional(),
+        }),
+      )
+      .optional(),
+    edit: z
+      .object({
+        action: z.enum(["add", "remove", "set", "note", "replace", "clarify"]),
+        target: targetEnum.optional(),
+        quantity: item.shape.qty.optional(),
+        note: z.string().trim().min(1).optional(),
+      })
+      .optional(),
+  });
+}
+
+function escapeRegex(value: string) {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+export function buildTargetsPattern(menuNames: readonly string[] = names) {
+  const options = [...new Set([...menuNames, "seekh", "biryani"])].sort(
+    (a, b) => b.length - a.length,
+  );
+  return new RegExp("\\b(?:" + options.map(escapeRegex).join("|") + ")\\b", "g");
+}
+
+export const targetsPattern = buildTargetsPattern(names);
+
+const nonMenuPattern =
+  /\b(pizza|burger|pasta|noodles|chowmein|momos?|sandwich|paneer(?:\s+(?:tikka|masala|butter\s+masala))?|butter\s+naan|garlic\s+naan|naan|kulcha|paratha|tandoori\s+chicken|chicken\s+tikka|chicken\s+lollipop|korma|nihari|haleem|kebab|kabab|shawarma|rolls?|fried\s+rice|jeera\s+rice|dal(?:\s+(?:makhani|tadka))?|raita|salad|papad|samosa|chaat|dosa|idli|vada|maggi|french\s+fries|fries|cold\s+drink|coke|pepsi|sprite|soda|lassi|chai|tea|coffee|juice|milkshake|shake|water\s+bottle|gulab\s+jamun|kheer|halwa|ice\s+cream|dessert|mutton\s+curry|fish|prawns?|egg(?:\s+(?:curry|roll))?|soup|manchurian)\b/gi;
+const qtyAllowedFollowWords = new Set([
+  "min",
+  "mins",
+  "minute",
+  "minutes",
+  "hr",
+  "hrs",
+  "hour",
+  "hours",
+  "pm",
+  "am",
+  "pickup",
+  "delivery",
+  "takeaway",
+  "gpay",
+  "cash",
+  "cod",
+  "aur",
+  "more",
+  "extra",
+  "kar",
+  "kr",
+  "hata",
+  "hatao",
+  "remove",
+  "delete",
+  "plate",
+  "plates",
+  "piece",
+  "pieces",
+  "pack",
+  "packs",
+  "address",
+  "road",
+  "nagar",
+  "aliganj",
+  "gomti",
+  "park",
+  "sector",
+  "block",
+  "lane",
+  "street",
+  "house",
+  "flat",
+  "no",
+  "less",
+  "normal",
+  "spicy",
+  "teekha",
+  "mirch",
+  "onion",
+  "bina",
+  "hai",
+  "chahiye",
+  "order",
+  "ticket",
+  "tickets",
+  "pls",
+  "please",
+  "bhai",
+  "bhaiya",
+  "and",
+  "or",
+  "with",
+  "of",
+  "to",
+  "for",
+  "at",
+  "in",
+  "on",
+  "only",
+  "baje",
+  "note",
+  "instruction",
+  "seekh",
+  "biryani",
+]);
+
+export function findUnavailableItems(
+  text: string,
+  menuNames: readonly string[] = names,
+): string[] {
+  const cleaned = normalize(text)
+    .replace(/address\s*:\s*.+$/i, "")
+    .replace(/\b(?:note|instruction)\s*:\s*.+$/i, "")
+    .replace(/\bzk-[a-f0-9]+\b/gi, "")
+    .replace(/\b\d{1,2}[:.]\d{2}\s*(?:am|pm)?\b/gi, "");
+  const menuPattern = buildTargetsPattern(menuNames);
+  const menuWords = new Set(
+    menuNames.flatMap((n) => n.toLowerCase().split(/\s+/)),
+  );
+  const found = new Set<string>();
+  for (const m of cleaned.replace(menuPattern, " ").matchAll(nonMenuPattern)) {
+    found.add(m[1].trim());
+  }
+  for (const m of cleaned.matchAll(
+    /(?:^|\s)\d+\s+(?:(?:plates?|extra|more|aur)\s+)?([a-z]{3,20})\b/g,
+  )) {
+    const word = m[1];
+    if (!qtyAllowedFollowWords.has(word) && !menuWords.has(word)) {
+      found.add(word);
+    }
+  }
+  return [...found];
+}
+
 export function describe(lines: Line[]) {
   return lines
     .map((l) => l.qty + " × " + l.dish + (l.note ? " (" + l.note + ")" : ""))
@@ -76,11 +218,21 @@ export function parseNote(value: string) {
   )?.[0];
 }
 
-export function parse(text: string): Details {
+export function parse(
+  text: string,
+  menuNames: readonly string[] = names,
+): Details {
   const value = normalize(text);
+  const dishes = [...new Set(["seekh", ...menuNames])]
+    .sort((a, b) => b.length - a.length)
+    .map(escapeRegex)
+    .join("|");
   const matches = [
     ...value.matchAll(
-      /(-?\d+(?:\.\d+)?)\s*(?:(?:aur|more|extra|plates?)\s+)?((?:chicken|mutton|veg) biryani|(?:chicken |mutton )?seekh|galouti|roti)\b/g,
+      new RegExp(
+        `(-?\\d+(?:\\.\\d+)?)\\s*(?:(?:aur|more|extra|plates?)\\s+)?(${dishes})\\b`,
+        "g",
+      ),
     ),
   ];
   const lines = matches.map((m, i) => {

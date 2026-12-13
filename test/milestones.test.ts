@@ -599,3 +599,366 @@ test("WhatsApp webhook handles voice notes and AI-extracted Hinglish messages", 
   assert.equal(store.stock()["chicken biryani"].available, 19);
   store.db.close();
 });
+
+test("marking a WhatsApp order paid sends a thank-you message and non-menu WhatsApp orders are rejected", async (t) => {
+  const { db } = setupTempDesk(t);
+  const secret = "wa-paid-secret";
+  const sentOutbound: Array<{ recipient: string; body: string; orderId?: string }> =
+    [];
+
+  // Out-of-menu WhatsApp order creates no draft
+  const offMenuBody = JSON.stringify({
+    senderId: "919822222222",
+    deliveryId: "wamid.offmenu.1",
+    text: "1 pizza pickup",
+  });
+  const offMenu = await processWhatsAppWebhook(db, {
+    rawBody: offMenuBody,
+    signature: sign(offMenuBody, secret),
+    secret,
+    sendOutbound: async (m) => {
+      sentOutbound.push({ recipient: m.recipient, body: m.body, orderId: m.orderId });
+      return { status: "sent-test" };
+    },
+  });
+  assert.equal(offMenu.ok, true);
+  assert.match(sentOutbound[0].body, /not available on our menu/i);
+  assert.match(sentOutbound[0].body, /order something else/i);
+  assert.equal(db.list("wa:919822222222").length, 0);
+
+  // Confirm a valid WhatsApp order, then mark it paid via deskPost
+  for (const [id, text] of [
+    ["wamid.valid.1", "1 chicken seekh pickup 8:45 pm GPay"],
+    ["wamid.valid.2", "haan"],
+  ]) {
+    const raw = JSON.stringify({
+      senderId: "919822222222",
+      deliveryId: id,
+      text,
+    });
+    await processWhatsAppWebhook(db, {
+      rawBody: raw,
+      signature: sign(raw, secret),
+      secret,
+      sendOutbound: async (m) => {
+        sentOutbound.push({ recipient: m.recipient, body: m.body, orderId: m.orderId });
+        return { status: "sent-test" };
+      },
+    });
+  }
+  const order = db.list("wa:919822222222")[0];
+  assert.equal(order.status, "confirmed");
+
+  const host = "127.0.0.1:3000";
+  const origin = "http://" + host;
+  const paidRes = await deskPost(
+    new Request(origin + "/api/desk", {
+      method: "POST",
+      headers: { host, origin, "content-type": "application/json" },
+      body: JSON.stringify({
+        type: "staff",
+        event: crypto.randomUUID(),
+        command: "paid",
+        id: order.id,
+        revision: order.revision,
+      }),
+    }),
+    {
+      sendOutbound: async (m) => {
+        sentOutbound.push({ recipient: m.recipient, body: m.body, orderId: m.orderId });
+        return { status: "sent-test" };
+      },
+    },
+  );
+  assert.equal(paidRes.status, 200);
+  const lastMsg = sentOutbound.at(-1)!;
+  assert.equal(lastMsg.recipient, "919822222222");
+  assert.equal(lastMsg.orderId, order.id);
+  assert.match(lastMsg.body, /Thank you for ordering with Zaika Corner/i);
+  assert.match(lastMsg.body, /come again/i);
+});
+
+test("dashboard can add a new dish to the menu and customers can order and edit it", async (t) => {
+  const { db } = setupTempDesk(t);
+  const host = "127.0.0.1:3000";
+  const origin = "http://" + host;
+  const headers = { host, origin, "content-type": "application/json" };
+
+  async function post(payload: object) {
+    const res = await deskPost(
+      new Request(origin + "/api/desk", {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ ...payload, event: crypto.randomUUID() }),
+      }),
+    );
+    return {
+      status: res.status,
+      body: (await res.json()) as {
+        reply: string;
+        orders: Order[];
+        stock: Record<string, { available: number; price: number }>;
+      },
+    };
+  }
+
+  // Before adding: ordering paneer tikka is rejected
+  const before = await post({
+    type: "message",
+    contact: "Neha",
+    channel: "WhatsApp",
+    text: "2 paneer tikka pickup",
+  });
+  assert.equal(before.status, 200);
+  assert.match(before.body.reply, /not available on our menu/i);
+  assert.equal(db.list("demo:Neha").length, 0);
+
+  // Add paneer tikka from the web Stock/Menu endpoint
+  const added = await post({
+    type: "menu",
+    dish: "Paneer Tikka",
+    price: 240,
+    available: 5,
+  });
+  assert.equal(added.status, 200);
+  assert.match(added.body.reply, /Added paneer tikka/i);
+  assert.deepEqual(added.body.stock["paneer tikka"], {
+    available: 5,
+    price: 24000,
+  });
+
+  // Duplicate dish is rejected cleanly
+  const dup = await post({
+    type: "menu",
+    dish: "paneer tikka",
+    price: 250,
+    available: 3,
+  });
+  assert.match(dup.body.reply, /already on the menu/i);
+
+  // Update stock for the newly added dish
+  const stockUp = await post({
+    type: "stock",
+    dish: "paneer tikka",
+    available: 8,
+    expected: 5,
+  });
+  assert.equal(stockUp.body.stock["paneer tikka"].available, 8);
+
+  // Customer orders, edits, and confirms the new dish
+  const quoted = await post({
+    type: "message",
+    contact: "Neha",
+    channel: "WhatsApp",
+    text: "2 paneer tikka pickup 8:45 pm",
+  });
+  assert.match(quoted.body.reply, /₹480/);
+
+  const edited = await post({
+    type: "message",
+    contact: "Neha",
+    channel: "WhatsApp",
+    text: "add 1 roti",
+  });
+  assert.match(edited.body.reply, /₹495/);
+
+  const confirmed = await post({
+    type: "message",
+    contact: "Neha",
+    channel: "WhatsApp",
+    text: "haan",
+  });
+  assert.match(confirmed.body.reply, /confirmed/);
+  assert.equal(confirmed.body.stock["paneer tikka"].available, 6);
+  assert.equal(confirmed.body.stock.roti.available, 19);
+});
+
+test("dashboard can add a new dish to the menu and customers can order and edit it", async (t) => {
+  const { db } = setupTempDesk(t);
+  const host = "127.0.0.1:3000";
+  const origin = "http://" + host;
+  const headers = { host, origin, "content-type": "application/json" };
+
+  async function post(payload: object) {
+    const res = await deskPost(
+      new Request(origin + "/api/desk", {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ ...payload, event: crypto.randomUUID() }),
+      }),
+    );
+    return {
+      status: res.status,
+      body: (await res.json()) as {
+        reply: string;
+        orders: Order[];
+        stock: Record<string, { available: number; price: number }>;
+      },
+    };
+  }
+
+  // Before adding: ordering paneer tikka is rejected
+  const before = await post({
+    type: "message",
+    contact: "Neha",
+    channel: "WhatsApp",
+    text: "2 paneer tikka pickup",
+  });
+  assert.equal(before.status, 200);
+  assert.match(before.body.reply, /not available on our menu/i);
+  assert.equal(db.list("demo:Neha").length, 0);
+
+  // Add paneer tikka from the web Stock/Menu endpoint
+  const added = await post({
+    type: "menu",
+    dish: "Paneer Tikka",
+    price: 240,
+    available: 5,
+  });
+  assert.equal(added.status, 200);
+  assert.match(added.body.reply, /Added paneer tikka/i);
+  assert.deepEqual(added.body.stock["paneer tikka"], {
+    available: 5,
+    price: 24000,
+  });
+
+  // Duplicate dish is rejected cleanly
+  const dup = await post({
+    type: "menu",
+    dish: "paneer tikka",
+    price: 250,
+    available: 3,
+  });
+  assert.match(dup.body.reply, /already on the menu/i);
+
+  // Update stock for the newly added dish
+  const stockUp = await post({
+    type: "stock",
+    dish: "paneer tikka",
+    available: 8,
+    expected: 5,
+  });
+  assert.equal(stockUp.body.stock["paneer tikka"].available, 8);
+
+  // Customer orders, edits, and confirms the new dish
+  const quoted = await post({
+    type: "message",
+    contact: "Neha",
+    channel: "WhatsApp",
+    text: "2 paneer tikka pickup 8:45 pm",
+  });
+  assert.match(quoted.body.reply, /₹480/);
+
+  const edited = await post({
+    type: "message",
+    contact: "Neha",
+    channel: "WhatsApp",
+    text: "add 1 roti",
+  });
+  assert.match(edited.body.reply, /₹495/);
+
+  const confirmed = await post({
+    type: "message",
+    contact: "Neha",
+    channel: "WhatsApp",
+    text: "haan",
+  });
+  assert.match(confirmed.body.reply, /confirmed/);
+  assert.equal(confirmed.body.stock["paneer tikka"].available, 6);
+  assert.equal(confirmed.body.stock.roti.available, 19);
+});
+
+test("dashboard can add a new dish to the menu and customers can order and edit it", async (t) => {
+  const { db } = setupTempDesk(t);
+  const host = "127.0.0.1:3000";
+  const origin = "http://" + host;
+  const headers = { host, origin, "content-type": "application/json" };
+
+  async function post(payload: object) {
+    const res = await deskPost(
+      new Request(origin + "/api/desk", {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ ...payload, event: crypto.randomUUID() }),
+      }),
+    );
+    return {
+      status: res.status,
+      body: (await res.json()) as {
+        reply: string;
+        orders: Order[];
+        stock: Record<string, { available: number; price: number }>;
+      },
+    };
+  }
+
+  // Before adding: ordering paneer tikka is rejected
+  const before = await post({
+    type: "message",
+    contact: "Neha",
+    channel: "WhatsApp",
+    text: "2 paneer tikka pickup",
+  });
+  assert.equal(before.status, 200);
+  assert.match(before.body.reply, /not available on our menu/i);
+  assert.equal(db.list("demo:Neha").length, 0);
+
+  // Add paneer tikka from the web Stock/Menu endpoint
+  const added = await post({
+    type: "menu",
+    dish: "Paneer Tikka",
+    price: 240,
+    available: 5,
+  });
+  assert.equal(added.status, 200);
+  assert.match(added.body.reply, /Added paneer tikka/i);
+  assert.deepEqual(added.body.stock["paneer tikka"], {
+    available: 5,
+    price: 24000,
+  });
+
+  // Duplicate dish is rejected cleanly
+  const dup = await post({
+    type: "menu",
+    dish: "paneer tikka",
+    price: 250,
+    available: 3,
+  });
+  assert.match(dup.body.reply, /already on the menu/i);
+
+  // Update stock for the newly added dish
+  const stockUp = await post({
+    type: "stock",
+    dish: "paneer tikka",
+    available: 8,
+    expected: 5,
+  });
+  assert.equal(stockUp.body.stock["paneer tikka"].available, 8);
+
+  // Customer orders, edits, and confirms the new dish
+  const quoted = await post({
+    type: "message",
+    contact: "Neha",
+    channel: "WhatsApp",
+    text: "2 paneer tikka pickup 8:45 pm",
+  });
+  assert.match(quoted.body.reply, /₹480/);
+
+  const edited = await post({
+    type: "message",
+    contact: "Neha",
+    channel: "WhatsApp",
+    text: "add 1 roti",
+  });
+  assert.match(edited.body.reply, /₹495/);
+
+  const confirmed = await post({
+    type: "message",
+    contact: "Neha",
+    channel: "WhatsApp",
+    text: "haan",
+  });
+  assert.match(confirmed.body.reply, /confirmed/);
+  assert.equal(confirmed.body.stock["paneer tikka"].available, 6);
+  assert.equal(confirmed.body.stock.roti.available, 19);
+});

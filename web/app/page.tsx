@@ -394,7 +394,81 @@ export default function Page() {
           {staffLocked ? null : !data ? (
             <p>{error ? "Check the local server." : "Loading…"}</p>
           ) : section === "stock" ? (
-            <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-5">
+            <>
+              <form
+                className="card mb-6"
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  const form = e.currentTarget;
+                  const formData = new FormData(form);
+                  const dish = String(formData.get("dish") ?? "");
+                  const price = Number(formData.get("price"));
+                  const available = Number(formData.get("available"));
+                  const result = await submit({
+                    type: "menu",
+                    dish,
+                    price,
+                    available,
+                  });
+                  if (result) {
+                    setNotice(result.reply);
+                    if (result.reply.startsWith("Added ")) form.reset();
+                  }
+                }}
+              >
+                <div className="flex justify-between items-center">
+                  <h3>Add menu item</h3>
+                  <span className="tag">Live on menu</span>
+                </div>
+                <div className="grid sm:grid-cols-3 gap-3">
+                  <label>
+                    Dish name
+                    <input
+                      type="text"
+                      name="dish"
+                      required
+                      minLength={2}
+                      maxLength={50}
+                      placeholder="e.g. paneer tikka"
+                      disabled={busy || !!error || staffLocked}
+                    />
+                  </label>
+                  <label>
+                    Price (₹)
+                    <input
+                      type="number"
+                      name="price"
+                      required
+                      min="1"
+                      step="1"
+                      placeholder="240"
+                      disabled={busy || !!error || staffLocked}
+                    />
+                  </label>
+                  <label>
+                    Initial portions
+                    <input
+                      type="number"
+                      name="available"
+                      required
+                      min="0"
+                      step="1"
+                      defaultValue="10"
+                      disabled={busy || !!error || staffLocked}
+                    />
+                  </label>
+                </div>
+                <div>
+                  <button
+                    disabled={busy || !!error || staffLocked}
+                    className="btn blue"
+                  >
+                    <Plus size={16} />
+                    Add to menu
+                  </button>
+                </div>
+              </form>
+              <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-5">
               {Object.entries(data.stock).map(([dish, item]) => (
                 <form
                   className="card"
@@ -442,7 +516,8 @@ export default function Page() {
                   </button>
                 </form>
               ))}
-            </div>
+              </div>
+            </>
           ) : (
             <>
               <div className="filters">
@@ -750,6 +825,11 @@ export default function Page() {
                 {current.mode} {current.time} {current.address}{" "}
                 {current.payment}
               </p>
+              {current.decision && (
+                <p>
+                  <strong>{current.decision}</strong>
+                </p>
+              )}
             </div>
           )}
           <div aria-live="polite">

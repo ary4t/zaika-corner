@@ -4,6 +4,7 @@ import { customer } from "../agent/lib/orders.ts";
 import { queue, staff } from "../agent/lib/staff.ts";
 import { openDemo } from "../agent/lib/store.ts";
 import { processVoiceOrder } from "../agent/lib/voice.ts";
+import { notifyOrderPaid } from "../agent/lib/whatsapp.ts";
 
 const [action, contact, ...rest] = process.argv.slice(2);
 const store = openDemo();
@@ -25,7 +26,14 @@ try {
         : `No new overdue cooking tickets (>= ${result.thresholdMinutes} min).`,
     );
   } else if (action === "staff" && contact) {
-    console.log(staff(store, event, [contact, ...rest].join(" ")));
+    const reply = staff(store, event, [contact, ...rest].join(" "));
+    if (contact === "paid" && reply.includes("Thank you for ordering")) {
+      const paidOrder = store.list().find((o) => o.id === rest[0]);
+      if (paidOrder) {
+        await notifyOrderPaid(store, paidOrder);
+      }
+    }
+    console.log(reply);
   } else if (action === "voice" && contact && rest.length) {
     const result = await processVoiceOrder(store, {
       owner: "demo:" + contact,
