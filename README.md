@@ -7,7 +7,8 @@ The demo uses fictional contacts, prices, messages and a supplied voice-note tra
 ## Try the WhatsApp & Order Desk Demo
 
 - **Live Web App (Vercel + Supabase Postgres):** [zaika-corner-pink.vercel.app](https://zaika-corner-pink.vercel.app/)  
-  Sign in with the demo staff passcode provided in the submission notes (configured as `ZAIKA_STAFF_TOKEN` on the server) to view **Overview**, **Order desk**, **Kitchen**, and **Stock**.
+  Sign in with the demo staff passcode provided in the submission notes (configured as `ZAIKA_STAFF_TOKEN` on the server) to view **Overview**, **Order desk**, **Kitchen**, and **Stock**. Judge Staff Passcode: zaika-staff-7d91c4e8a2b5f039 (enter in the staff sign-in prompt to unlock Order
+desk, Kitchen, and Stock).
 - **WhatsApp Business test number:** **`+1 (555) 633-0345`** ([wa.me/15556330345](https://wa.me/15556330345))  
   Send a Hinglish/English order or voice note (e.g., `2 chicken biryani aur 4 roti pickup 8:45 pm`, then reply `haan`; or send `1 pizza pickup` to see out-of-menu rejection). When staff click **Mark paid** in **Kitchen**, the customer receives an automatic thank-you message.  
   *(Note: Live replies from Meta's Cloud API test number require the sender's phone number to be registered in the Meta app's test recipient list and an active webhook deployment such as Vercel or an HTTPS tunnel. Otherwise, use the instant local dashboard or Friday replay below with zero credentials.)*
